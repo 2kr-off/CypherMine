@@ -1,0 +1,8 @@
+CypherMine
+
+application/cyphermine.py : l'application (PC ou Mac, Python 3 avec Tkinter).
+site/index.html : le site, a ouvrir dans un navigateur.
+logo/ : votre logo.
+anciennes-versions/ : premiers essais, inutiles pour l'application.
+
+Sur un ordinateur ordinaire, les gains de minage sont pratiquement nuls.
