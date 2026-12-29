@@ -3,6 +3,9 @@
 import hashlib
 import json
 import multiprocessing as mp
+import os
+import random
+import re
 import select
 import socket
 import struct
@@ -136,50 +139,98 @@ HOTE, PORT = "", 3333
 
 
 
-# --- Telecommande (reseau local, activee uniquement depuis le PC) ---
+# --- Sauvegarde de l'adresse (adresse publique uniquement) ---
+FICHIER = os.path.join(os.path.expanduser("~"), ".cyphermine.json")
+FORMAT_ADRESSE = re.compile(r"(bc1[a-z0-9]{11,87}|BC1[A-Z0-9]{11,87}|[13][1-9A-HJ-NP-Za-km-z]{25,34})")
+
+
+def lire_adresse():
+    try:
+        with open(FICHIER, encoding="utf-8") as f:
+            adresse = json.load(f).get("adresse", "")
+        return adresse if FORMAT_ADRESSE.fullmatch(adresse) else ""
+    except (OSError, ValueError, AttributeError, TypeError):
+        return ""
+
+
+def sauver_adresse(adresse):
+    try:
+        with open(FICHIER, "w", encoding="utf-8") as f:
+            json.dump({"adresse": adresse}, f)
+        return True
+    except OSError:
+        return False
+
+
+# --- Telecommande (reseau local, ouverte au clic sur Demarrer) ---
 etat = {"actif": False, "vitesse": "0.00 MH/s", "adresse": "", "journal": []}
 commandes = queue.Queue()
-CODE_ACCES = f"{secrets.randbelow(10**8):08d}"
+CODE_ACCES = f"{secrets.randbelow(10**6):06d}"
+MAX_ECHECS = 10
 echecs = [0]
+verrou = threading.Lock()
 
 PAGE = """<!doctype html><html lang=fr><meta charset=utf-8>
 <meta name=viewport content="width=device-width,initial-scale=1">
 <meta name=apple-mobile-web-app-capable content=yes>
-<meta name=apple-mobile-web-app-title content=CypherMine><title>CypherMine</title>
-<style>body{background:#050806;color:#f1f7f3;font:16px system-ui;padding:20px;max-width:460px;margin:auto}
+<meta name=apple-mobile-web-app-title content=CypherMine><title>CypherMine Controleur</title>
+<style>body{background:#050806;color:#f1f7f3;font:16px system-ui;padding:20px;max-width:460px;margin:auto;text-align:center}
 input,button,a{box-sizing:border-box;display:block;width:100%;padding:14px;margin:8px 0;border-radius:12px;font-size:16px;text-align:center;text-decoration:none}
 input{background:#0c120f;color:#fff;border:1px solid #1c2a22}button,a{background:#35ff7a;color:#02160a;border:0;font-weight:700}
-#v{font-size:40px;color:#35ff7a;text-align:center}pre{white-space:pre-wrap;color:#93a69b;overflow-wrap:anywhere}</style>
-<h1>CypherMine</h1><input id=c inputmode=numeric placeholder="Code affiche sur le PC">
-<div id=v>--</div><button onclick="appel('/demarrer','POST')">Demarrer</button><button onclick="appel('/pause','POST')">Pause</button>
+#c{font-size:34px;letter-spacing:.35em;font-weight:700}[hidden]{display:none!important}
+#v{font-size:40px;color:#35ff7a}pre{white-space:pre-wrap;color:#93a69b;overflow-wrap:anywhere;text-align:left}
+svg{width:150px;fill:none;stroke:#35ff7a;stroke-linejoin:round;filter:drop-shadow(0 0 12px #35ff7a)}
+svg path{stroke-dasharray:1;animation:trace 1.6s both}svg circle{fill:#35ff7a;stroke:none;animation:point .4s 1.4s both}
+@keyframes trace{from{stroke-dashoffset:1}}@keyframes point{from{opacity:0}}</style>
+<svg viewBox="100 30 1054 1140" aria-hidden=true><path pathLength=1 stroke-width=60 d="M627 76 1095 342V842L625 1115 159 842V340Z"/>
+<path pathLength=1 stroke-width=52 d="M810 295H487L314 426V565"/><path pathLength=1 stroke-width=52 d="M314 640V738L478 864H810"/>
+<path pathLength=1 stroke-width=52 d="M952 415H532L435 494V671L530 750H952"/><circle cx=810 cy=300 r=48 /><circle cx=314 cy=566 r=48 /><circle cx=810 cy=861 r=48 /></svg>
+<h1>CypherMine</h1>
+<div id=porte><p>Tapez le code a 6 chiffres affiche sur le PC.</p>
+<input id=c inputmode=numeric autocomplete=off maxlength=6 placeholder="------" aria-label="Code a 6 chiffres"><p id=m role=status></p></div>
+<div id=panneau hidden><div id=v>--</div><button onclick="ordre('/demarrer')">Demarrer</button><button onclick="ordre('/pause')">Pause</button>
 <h3>Solde de l'adresse</h3><p id=s>--</p><button onclick=solde()>Actualiser le solde</button>
 <h3>Envoyer des bitcoins</h3><input id=d placeholder="Adresse du destinataire"><a href=# onclick="this.href='bitcoin:'+encodeURIComponent(d.value.trim())">Ouvrir mon portefeuille</a>
-<pre id=j></pre><script>
-const $=i=>document.getElementById(i),c=$('c'),d=$('d');let adresse='';
-c.value=localStorage.getItem('code')||'';c.onchange=()=>{localStorage.setItem('code',c.value);appel('/etat')};
-async function appel(u,m){if(c.value.length!=8)return;try{const r=await fetch(u,{method:m||'GET',headers:{'X-Code':c.value}});
-if(!r.ok){$('v').textContent='Code refuse';c.value='';return}const e=await r.json();adresse=e.adresse;
-$('v').textContent=e.actif?e.vitesse:'En pause';$('j').textContent=e.journal.join('\\n')}catch(x){$('v').textContent='PC injoignable'}}
+<pre id=j></pre></div><script>
+const $=i=>document.getElementById(i),c=$('c'),d=$('d');let code='',adresse='';
+function lire(){try{return sessionStorage.getItem('code')||''}catch(e){return ''}}
+function garder(v){try{sessionStorage.setItem('code',v)}catch(e){}}
+function sortir(texte){code='';garder('');c.value='';c.disabled=false;$('porte').hidden=false;$('panneau').hidden=true;$('m').textContent=texte}
+function afficher(e){adresse=e.adresse;$('v').textContent=e.actif?e.vitesse:'En pause';$('j').textContent=e.journal.join('\\n')}
+async function envoyer(url,methode,essai){const r=await fetch(url,{method:methode,headers:{'X-Code':essai}});
+if(!r.ok){const e=await r.json().catch(()=>({}));sortir(e.bloque?'Bloque apres 10 codes faux. Relancez l application.':'Code refuse.');return null}return r.json()}
+async function valider(essai){c.disabled=true;$('m').textContent='Verification...';
+try{const e=await envoyer('/valider','POST',essai);if(!e)return;code=essai;garder(essai);$('porte').hidden=true;$('panneau').hidden=false;afficher(e)}
+catch(x){sortir('PC injoignable.')}}
+c.oninput=()=>{c.value=c.value.replace(/\\D/g,'');if(c.value.length==6)valider(c.value)};
+async function ordre(url){if(!code)return;try{const e=await envoyer(url,'POST',code);if(e)afficher(e)}catch(x){$('v').textContent='PC injoignable'}}
+let enCours=false;
+setInterval(async()=>{if(!code||enCours)return;enCours=true;try{const e=await envoyer('/etat','GET',code);if(e)afficher(e)}catch(x){$('v').textContent='PC injoignable'}enCours=false},1000);
 async function solde(){if(!adresse){$('s').textContent='Demarrez une premiere fois.';return}
 try{const x=await(await fetch('https://mempool.space/api/address/'+encodeURIComponent(adresse))).json(),t=x.chain_stats;
 $('s').textContent=((t.funded_txo_sum-t.spent_txo_sum)/1e8).toFixed(8)+' BTC (confirme)'}catch(x){$('s').textContent='Solde indisponible'}}
-setInterval(()=>appel('/etat'),2000);appel('/etat')</script>"""
+if(lire())valider(lire())</script>"""
 
 
 class Telecommande(BaseHTTPRequestHandler):
     def repondre(self, statut, corps, genre="application/json"):
         self.send_response(statut)
         self.send_header("Content-Type", genre + "; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(corps.encode())
 
     def autorise(self):
-        if echecs[0] >= 10:
+        with verrou:
+            if echecs[0] >= MAX_ECHECS:
+                return False
+            if secrets.compare_digest(self.headers.get("X-Code", "").encode(), CODE_ACCES.encode()):
+                return True
+            echecs[0] += 1
             return False
-        if secrets.compare_digest(self.headers.get("X-Code", "").encode(), CODE_ACCES.encode()):
-            return True
-        echecs[0] += 1
-        return False
+
+    def refuser(self):
+        self.repondre(403, json.dumps({"bloque": echecs[0] >= MAX_ECHECS}))
 
     def do_GET(self):
         if self.path == "/":
@@ -187,14 +238,14 @@ class Telecommande(BaseHTTPRequestHandler):
         elif self.path == "/etat" and self.autorise():
             self.repondre(200, json.dumps(etat))
         else:
-            self.repondre(403, "{}")
+            self.refuser()
 
     def do_POST(self):
-        if self.path in ("/demarrer", "/pause") and self.autorise():
+        if self.path in ("/valider", "/demarrer", "/pause") and self.autorise():
             commandes.put(self.path[1:])
             self.repondre(200, json.dumps(etat))
         else:
-            self.repondre(403, "{}")
+            self.refuser()
 
     def log_message(self, *_):
         pass
@@ -217,56 +268,197 @@ def ouvrir_telecommande(port=8765):
     return f"http://{ip_locale()}:{serveur.server_port}"
 
 
+# --- Animation du logo (coordonnees sur une grille de 1254) ---
+TRACES = [
+    (60, [(627, 76), (1095, 342), (1095, 842), (625, 1115), (159, 842), (159, 340), (627, 76)]),
+    (52, [(810, 295), (487, 295), (314, 426), (314, 565)]),
+    (52, [(314, 640), (314, 738), (478, 864), (810, 864)]),
+    (52, [(952, 415), (532, 415), (435, 494), (435, 671), (530, 750), (952, 750)]),
+]
+POINTS = [(810, 300), (314, 566), (810, 861)]
+VERT = "#35ff7a"
+DUREE = 4.2
+
+
+def portion(points, part):
+    """Debut d'une ligne brisee, jusqu'a la fraction demandee de sa longueur."""
+    longueurs = [((x2 - x1) ** 2 + (y2 - y1) ** 2) ** 0.5 for (x1, y1), (x2, y2) in zip(points, points[1:])]
+    reste = sum(longueurs) * min(1, max(0, part))
+    sortie = [points[0]]
+    for (x1, y1), (x2, y2), lg in zip(points, points[1:], longueurs):
+        if reste <= 0:
+            break
+        k = min(1, reste / lg)
+        sortie.append((x1 + (x2 - x1) * k, y1 + (y2 - y1) * k))
+        reste -= lg
+    return sortie
+
+
+def dessiner(c, t, largeur, hauteur, pluie):
+    """Une image de l'animation a l'instant t (en secondes)."""
+    c.delete("all")
+    for goutte in pluie:
+        x, y0, vitesse_chute = goutte
+        y = (y0 + vitesse_chute * t) % (hauteur + 120) - 60
+        for i in range(5):
+            c.create_text(x * largeur, y - i * 16, text=random.choice("01₿"),
+                          fill=("#1fae55", "#178a43", "#106a33", "#0a4a24", "#063016")[i],
+                          font=("Courier", 12, "bold"))
+    # Le logo se dessine, pulse, puis disparait en s'ouvrant
+    sortie = max(0, (t - 3.3) / (DUREE - 3.3))
+    pulse = 1 + 0.04 * ((t * 3) % 1) if 1.8 < t < 3.3 else 1
+    taille = min(largeur, hauteur) * 0.55 * pulse * (1 - sortie)
+    cx, cy = largeur / 2, hauteur * 0.42
+
+    def ecran(x, y):
+        return cx + (x - 627) / 1254 * taille, cy + (y - 595) / 1254 * taille
+
+    for i in range(3):
+        rayon = ((t * 0.7 + i / 3) % 1) * max(largeur, hauteur) * 0.7
+        if t > 1.5:
+            c.create_oval(cx - rayon, cy - rayon, cx + rayon, cy + rayon, outline="#0d3d20", width=2)
+    if taille > 8:
+        for i, (epaisseur, points) in enumerate(TRACES):
+            ligne = portion(points, (t - i * 0.3) / 1.1)
+            if len(ligne) < 2:
+                continue
+            coords = [v for p in ligne for v in ecran(*p)]
+            for couleur, grossi in (("#0f5c2e", 2.2), (VERT, 1)):
+                c.create_line(*coords, fill=couleur, width=max(1, epaisseur / 1254 * taille * grossi),
+                              capstyle="round", joinstyle="miter")
+        if t > 1.7:
+            r = 48 / 1254 * taille
+            for point in POINTS:
+                x, y = ecran(*point)
+                c.create_oval(x - r, y - r, x + r, y + r, fill=VERT, outline=VERT)
+    if 1.4 < t < 3.6:
+        nom = "CypherMine"
+        trouves = int((t - 1.4) / 0.12)
+        texte = "".join(l if i < trouves else random.choice("0123456789ABCDEF#$%&") for i, l in enumerate(nom))
+        c.create_text(cx, hauteur * 0.82, text=texte, fill="white", font=("Courier", 28, "bold"))
+
+
 def application():
     import tkinter as tk
     f = tk.Tk()
     f.title("CypherMine")
     f.configure(bg="black")
-    style = {"bg": "black", "fg": "#35ff7a", "font": ("Courier", 12)}
-    tk.Label(f, text="Votre adresse Bitcoin", **style).pack(pady=(16, 4))
-    champ = tk.Entry(f, width=48, insertbackground="#35ff7a", **style)
+    f.minsize(640, 600)
+    style = {"bg": "black", "fg": VERT, "font": ("Courier", 12)}
+    tk.Label(f, text="Votre adresse Bitcoin (sauvegardee sur ce PC)", **style).pack(pady=(16, 4))
+    champ = tk.Entry(f, width=48, insertbackground=VERT, **style)
     champ.pack(padx=16)
-    vitesse = tk.Label(f, text="0.00 MH/s", bg="black", fg="#35ff7a", font=("Courier", 30, "bold"))
+    champ.insert(0, lire_adresse())
+    vitesse = tk.Label(f, text="0.00 MH/s", bg="black", fg=VERT, font=("Courier", 30, "bold"))
     vitesse.pack(pady=12)
     sortie = tk.Text(f, width=60, height=12, **style)
     fil = [None]
+    # phase : "" (repos), "animation" ou "code"
+    ecran = {"phase": "", "appaire": False, "url": "", "tache": None, "toile": None}
 
-    def basculer():
-        if fil[0] and fil[0].is_alive():
-            arret.set()
-            return
-        adresse = champ.get().strip()
-        if not adresse:
-            print("Saisissez d'abord votre adresse.")
+    def en_minage():
+        return bool(fil[0] and fil[0].is_alive())
+
+    def fermer_ecran():
+        if ecran["tache"]:
+            f.after_cancel(ecran["tache"])
+            ecran["tache"] = None
+        if ecran["toile"]:
+            ecran["toile"].destroy()
+            ecran["toile"] = None
+        ecran["phase"] = ""
+
+    def lancer():
+        fermer_ecran()
+        if en_minage():
             return
         arret.clear()
-        etat["adresse"] = adresse
-        fil[0] = threading.Thread(target=miner, args=(adresse,), daemon=True)
+        fil[0] = threading.Thread(target=miner, args=(etat["adresse"],), daemon=True)
         fil[0].start()
+
+    def afficher_code():
+        ecran["phase"] = "code"
+        c = ecran["toile"]
+        c.delete("all")
+        x, y = c.winfo_width() / 2, c.winfo_height() / 2
+        c.create_text(x, y - 150, text="Tapez ce code sur le controleur", fill="white", font=("Courier", 16, "bold"))
+        for i, chiffre in enumerate(CODE_ACCES):
+            gauche = x - 243 + i * 82
+            c.create_rectangle(gauche, y - 100, gauche + 70, y, outline=VERT, width=2)
+            c.create_text(gauche + 35, y - 50, text=chiffre, fill=VERT, font=("Courier", 40, "bold"))
+        c.create_text(x, y + 45, text="Sur le telephone (meme Wi-Fi), ouvrez :", fill="white", font=("Courier", 13))
+        c.create_text(x, y + 80, text=ecran["url"], fill=VERT, font=("Courier", 18, "bold"))
+        annuler = tk.Button(c, text="Annuler", command=fermer_ecran, font=("Courier", 12, "bold"))
+        c.create_window(x, y + 150, window=annuler)
+
+    def animer():
+        fermer_ecran()
+        ecran["phase"] = "animation"
+        c = ecran["toile"] = tk.Canvas(f, bg="black", highlightthickness=0)
+        c.place(x=0, y=0, relwidth=1, relheight=1)
+        pluie = [(random.random(), random.uniform(0, 900), random.uniform(90, 300)) for _ in range(28)]
+        debut = time.time()
+
+        def image():
+            t = time.time() - debut
+            if t < DUREE:
+                dessiner(c, t, c.winfo_width(), c.winfo_height(), pluie)
+                ecran["tache"] = f.after(33, image)
+                return
+            ecran["tache"] = None
+            if ecran["appaire"]:
+                lancer()
+            else:
+                afficher_code()
+
+        image()
+
+    def demarrer():
+        if en_minage() or ecran["phase"]:
+            return
+        adresse = champ.get().strip()
+        if not FORMAT_ADRESSE.fullmatch(adresse):
+            print("Adresse non valide. Saisissez une adresse Bitcoin (bc1..., 1... ou 3...), jamais votre phrase secrete.")
+            return
+        if echecs[0] >= MAX_ECHECS and not ecran["appaire"]:
+            print("Telecommande bloquee apres 10 codes faux : relancez l'application.")
+            return
+        if not ecran["url"]:
+            try:
+                ecran["url"] = ouvrir_telecommande()
+            except OSError as e:
+                print("Telecommande impossible :", e)
+                return
+        etat["adresse"] = adresse
+        if not sauver_adresse(adresse):
+            print("Adresse non sauvegardee (ecriture impossible).")
+        animer()
+
+    def basculer():
+        if en_minage():
+            arret.set()
+        else:
+            demarrer()
 
     bouton = tk.Button(f, text="DEMARRER", command=basculer, font=("Courier", 14, "bold"))
     bouton.pack()
     sortie.pack(padx=16, pady=16)
 
-    def activer():
-        try:
-            url = ouvrir_telecommande()
-        except OSError as e:
-            print("Telecommande impossible :", e)
-            return
-        lien.config(state="disabled")
-        print(f"Sur le telephone (meme Wi-Fi) : {url}")
-        print("Code :", CODE_ACCES)
-
-    lien = tk.Button(f, text="Activer la telecommande", command=activer)
-    lien.pack(pady=6)
-
     def actualiser():
         while not commandes.empty():
             ordre = commandes.get()
-            en_cours = bool(fil[0] and fil[0].is_alive())
-            if (ordre == "demarrer" and not en_cours) or (ordre == "pause" and en_cours):
-                basculer()
+            if ordre == "valider":
+                ecran["appaire"] = True
+                if ecran["phase"]:
+                    lancer()
+            elif ordre == "demarrer":
+                demarrer()
+            elif ordre == "pause":
+                fermer_ecran()
+                arret.set()
+        if ecran["phase"] == "code" and echecs[0] >= MAX_ECHECS:
+            fermer_ecran()
+            print("Telecommande bloquee apres 10 codes faux : relancez l'application.")
         while not journal.empty():
             m = journal.get().strip()
             if m.endswith("MH/s"):
@@ -275,14 +467,15 @@ def application():
             else:
                 sortie.insert("end", "> " + m + "\n")
                 sortie.see("end")
-                if not m.startswith(("Code", "Sur le telephone")):
-                    etat["journal"] = (etat["journal"] + [m])[-6:]
-        actif = bool(fil[0] and fil[0].is_alive())
-        etat["actif"] = actif
-        bouton.config(text="ARRETER" if actif else "DEMARRER")
-        f.after(200, actualiser)
+                etat["journal"] = (etat["journal"] + [m])[-6:]
+        etat["actif"] = en_minage()
+        bouton.config(text="ARRETER" if etat["actif"] else "DEMARRER")
+        f.after(100, actualiser)
 
     def fermer():
+        adresse = champ.get().strip()
+        if FORMAT_ADRESSE.fullmatch(adresse):
+            sauver_adresse(adresse)
         arret.set()
         if fil[0]:
             fil[0].join(timeout=5)
