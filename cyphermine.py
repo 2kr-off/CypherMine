@@ -14,6 +14,7 @@ import time
 import queue
 import threading
 import secrets
+import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 LOT = 100_000
@@ -79,6 +80,7 @@ class Pool:
         methode = m.get("method")
         if methode == "mining.notify":
             self.travail = m["params"]
+            reseau["difficulte"] = difficulte_reseau(self.travail[6])
             print("\nNouveau travail :", self.travail[0])
         elif methode == "mining.set_difficulty":
             self.difficulte = m["params"][0]
@@ -89,12 +91,31 @@ class Pool:
             if not m.get("result"):
                 sys.exit(f"Adresse refusée : {m.get('error')}")
         elif m.get("id") == 4:
+            parts["acceptees" if m.get("result") else "refusees"] += 1
             print("\nPart acceptée !" if m.get("result") else f"\nPart refusée : {m.get('error')}")
 
 
 
 journal = queue.Queue()
 arret = threading.Event()
+pause = threading.Event()
+MAX_COEURS = max(1, mp.cpu_count() - 1)
+reglage = {"coeurs": MAX_COEURS}
+parts = {"acceptees": 0, "refusees": 0}
+RECOMPENSE = 3.125  # BTC par bloc (jusqu'au prochain halving), hors frais
+reseau = {"difficulte": 0}
+
+
+def difficulte_reseau(nbits):
+    n = int(nbits, 16)
+    return DIFF1 / ((n & 0xFFFFFF) * 256 ** ((n >> 24) - 3))
+
+
+def btc_theorique(mh_s, secondes):
+    """Moyenne statistique attendue. Ce n'est pas un solde."""
+    if not reseau["difficulte"]:
+        return 0.0
+    return mh_s * 1e6 * secondes / (reseau["difficulte"] * 2**32) * RECOMPENSE
 
 
 def print(*textes, **_):
@@ -107,15 +128,19 @@ def miner(adresse):
         pool = Pool("solo.ckpool.org" if not HOTE else HOTE, PORT, adresse)
         while not arret.is_set() and not (pool.travail and pool.extranonce1 is not None):
             pool.lire(1)
-        coeurs = max(1, mp.cpu_count() - 1)
         compteur = 0
-        with mp.Pool(coeurs) as procs:
+        with mp.Pool(MAX_COEURS) as procs:
             while not arret.is_set():
                 travail = pool.travail
                 compteur += 1
                 en2 = compteur.to_bytes(pool.taille_en2, "big").hex()
                 base = construire_entete(travail, pool.extranonce1, en2)
-                for debut in range(0, 2**32, LOT * coeurs):
+                debut = 0
+                while debut < 2**32 and not arret.is_set() and pool.travail is travail:
+                    if pause.is_set():
+                        pool.lire(0.5)
+                        continue
+                    coeurs = reglage["coeurs"]  # modifiable pendant le minage
                     t0 = time.time()
                     cible = int(DIFF1 / pool.difficulte)
                     taches = [(base, debut + i * LOT, cible) for i in range(coeurs)]
@@ -123,10 +148,9 @@ def miner(adresse):
                         for nonce in trouves:
                             pool.envoyer(4, "mining.submit",
                                          [adresse, travail[0], en2, travail[7], f"{nonce:08x}"])
-                    print(f"\r{LOT * coeurs / (time.time() - t0) / 1e6:.2f} MH/s")
+                    debut += LOT * coeurs
+                    print(f"\r{LOT * coeurs / max(time.time() - t0, 1e-6) / 1e6:.2f} MH/s")
                     pool.lire()
-                    if arret.is_set() or pool.travail is not travail:
-                        break
     except (Exception, SystemExit) as e:
         print("Erreur :", e)
     finally:
@@ -163,7 +187,8 @@ def sauver_adresse(adresse):
 
 
 # --- Telecommande (reseau local, ouverte au clic sur Demarrer) ---
-etat = {"actif": False, "vitesse": "0.00 MH/s", "adresse": "", "journal": []}
+etat = {"estime": 0.0, "par_minute": 0.0, "actif": False, "pause": False, "coeurs": MAX_COEURS, "max": MAX_COEURS,
+        "duree": 0, "reste": 0, "acceptees": 0, "refusees": 0, "vitesse": "0.00 MH/s", "adresse": "", "journal": []}
 commandes = queue.Queue()
 CODE_ACCES = f"{secrets.randbelow(10**6):06d}"
 MAX_ECHECS = 10
@@ -178,9 +203,9 @@ PAGE = """<!doctype html><html lang=fr><meta charset=utf-8>
 input,button,a{box-sizing:border-box;display:block;width:100%;padding:14px;margin:8px 0;border-radius:12px;font-size:16px;text-align:center;text-decoration:none}
 input{background:#0c120f;color:#fff;border:1px solid #1c2a22}button,a{background:#35ff7a;color:#02160a;border:0;font-weight:700}
 #c{font-size:34px;letter-spacing:.35em;font-weight:700}[hidden]{display:none!important}
-#v{font-size:40px;color:#35ff7a}pre{white-space:pre-wrap;color:#93a69b;overflow-wrap:anywhere;text-align:left}
-svg{width:150px;fill:none;stroke:#35ff7a;stroke-linejoin:round;filter:drop-shadow(0 0 12px #35ff7a)}
-svg path{stroke-dasharray:1;animation:trace 1.6s both}svg circle{fill:#35ff7a;stroke:none;animation:point .4s 1.4s both}
+#v{font-size:40px;color:#35ff7a}#n{font:700 22px monospace;color:#f7931a;margin:4px 0}.r{display:flex;gap:8px;align-items:center}.r>*{flex:1}pre{white-space:pre-wrap;color:#93a69b;overflow-wrap:anywhere;text-align:left}
+svg:not(#g){width:150px;fill:none;stroke:#35ff7a;stroke-linejoin:round;filter:drop-shadow(0 0 12px #35ff7a)}
+svg:not(#g) path{stroke-dasharray:1;animation:trace 1.6s both}svg circle{fill:#35ff7a;stroke:none;animation:point .4s 1.4s both}
 @keyframes trace{from{stroke-dashoffset:1}}@keyframes point{from{opacity:0}}</style>
 <svg viewBox="100 30 1054 1140" aria-hidden=true><path pathLength=1 stroke-width=60 d="M627 76 1095 342V842L625 1115 159 842V340Z"/>
 <path pathLength=1 stroke-width=52 d="M810 295H487L314 426V565"/><path pathLength=1 stroke-width=52 d="M314 640V738L478 864H810"/>
@@ -188,15 +213,31 @@ svg path{stroke-dasharray:1;animation:trace 1.6s both}svg circle{fill:#35ff7a;st
 <h1>CypherMine</h1>
 <div id=porte><p>Tapez le code a 6 chiffres affiche sur le PC.</p>
 <input id=c inputmode=numeric autocomplete=off maxlength=6 placeholder="------" aria-label="Code a 6 chiffres"><p id=m role=status></p></div>
-<div id=panneau hidden><div id=v>--</div><button onclick="ordre('/demarrer')">Demarrer</button><button onclick="ordre('/pause')">Pause</button>
+<div id=panneau hidden><div id=v>--</div>
+<svg id=g viewBox="0 0 100 30" preserveAspectRatio=none style="width:100%;height:60px" aria-hidden=true><polyline id=l fill=none stroke="#35ff7a" vector-effect=non-scaling-stroke /></svg>
+<div class=r><button id=b1 onclick="ordre('/demarrer')">Demarrer</button><button onclick="ordre('/pause')">Pause</button></div>
+<div class=r><button onclick="ordre('/arreter')">Arreter</button><button onclick="ordre('/redemarrer')">Redemarrer</button></div>
+<h3>Compteur BTC (estimation theorique)</h3><p id=n>0.00000000000000000000</p><p id=q></p>
+<p><small>Moyenne statistique, pas un solde : rien n'est verse tant que ce PC ne trouve pas un bloc entier. Le vrai solde est plus bas.</small></p>
+<h3>Puissance</h3><div class=r><button onclick="ordre('/moins')" aria-label="Diminuer">-</button><p id=p>--</p><button onclick="ordre('/plus')" aria-label="Augmenter">+</button></div>
+<h3>Arret automatique</h3><div class=r><button onclick="ordre('/min30')">30 min</button><button onclick="ordre('/min60')">1 h</button><button onclick="ordre('/min120')">2 h</button><button onclick="ordre('/min0')">Aucun</button></div>
+<p id=r></p><h3>Statistiques</h3><p id=t>--</p>
 <h3>Solde de l'adresse</h3><p id=s>--</p><button onclick=solde()>Actualiser le solde</button>
 <h3>Envoyer des bitcoins</h3><input id=d placeholder="Adresse du destinataire"><a href=# onclick="this.href='bitcoin:'+encodeURIComponent(d.value.trim())">Ouvrir mon portefeuille</a>
 <pre id=j></pre></div><script>
-const $=i=>document.getElementById(i),c=$('c'),d=$('d');let code='',adresse='';
+const $=i=>document.getElementById(i),c=$('c'),d=$('d');let code='',adresse='',points=[],base=0,taux=0,recu=0;
+setInterval(()=>{if(code)$('n').textContent=(base+taux*Math.min(2,(Date.now()-recu)/1000)).toFixed(20)+' BTC'},100);
 function lire(){try{return sessionStorage.getItem('code')||''}catch(e){return ''}}
 function garder(v){try{sessionStorage.setItem('code',v)}catch(e){}}
 function sortir(texte){code='';garder('');c.value='';c.disabled=false;$('porte').hidden=false;$('panneau').hidden=true;$('m').textContent=texte}
-function afficher(e){adresse=e.adresse;$('v').textContent=e.actif?e.vitesse:'En pause';$('j').textContent=e.journal.join('\\n')}
+function afficher(e){adresse=e.adresse;$('v').textContent=!e.actif?'Arrete':e.pause?'En pause':e.vitesse;
+$('p').textContent=e.coeurs+' / '+e.max+' coeurs';
+$('r').textContent=e.reste?'Arret dans '+Math.ceil(e.reste/60)+' min':'';
+$('t').textContent='Duree '+Math.floor(e.duree/60)+' min '+e.duree%60+' s - parts acceptees '+e.acceptees+', refusees '+e.refusees;
+base=e.estime;taux=e.par_minute/60;recu=Date.now();
+$('q').textContent='Environ '+e.par_minute.toFixed(20)+' BTC par minute';
+points=points.concat(e.actif&&!e.pause?parseFloat(e.vitesse):0).slice(-60);const haut=Math.max(...points,0.01);
+$('l').setAttribute('points',points.map((y,i)=>i*100/59+','+(29-28*y/haut)).join(' '));$('j').textContent=e.journal.join('\\n')}
 async function envoyer(url,methode,essai){const r=await fetch(url,{method:methode,headers:{'X-Code':essai}});
 if(!r.ok){const e=await r.json().catch(()=>({}));sortir(e.bloque?'Bloque apres 10 codes faux. Relancez l application.':'Code refuse.');return null}return r.json()}
 async function valider(essai){c.disabled=true;$('m').textContent='Verification...';
@@ -210,6 +251,10 @@ async function solde(){if(!adresse){$('s').textContent='Demarrez une premiere fo
 try{const x=await(await fetch('https://mempool.space/api/address/'+encodeURIComponent(adresse))).json(),t=x.chain_stats;
 $('s').textContent=((t.funded_txo_sum-t.spent_txo_sum)/1e8).toFixed(8)+' BTC (confirme)'}catch(x){$('s').textContent='Solde indisponible'}}
 if(lire())valider(lire())</script>"""
+
+
+ORDRES = ("valider", "demarrer", "pause", "arreter", "redemarrer", "plus", "moins",
+          "min0", "min30", "min60", "min120")
 
 
 class Telecommande(BaseHTTPRequestHandler):
@@ -241,7 +286,7 @@ class Telecommande(BaseHTTPRequestHandler):
             self.refuser()
 
     def do_POST(self):
-        if self.path in ("/valider", "/demarrer", "/pause") and self.autorise():
+        if self.path[1:] in ORDRES and self.autorise():
             commandes.put(self.path[1:])
             self.repondre(200, json.dumps(etat))
         else:
@@ -266,6 +311,81 @@ def ouvrir_telecommande(port=8765):
     serveur = ThreadingHTTPServer(("0.0.0.0", port), Telecommande)
     threading.Thread(target=serveur.serve_forever, daemon=True).start()
     return f"http://{ip_locale()}:{serveur.server_port}"
+
+
+# --- QR code (version 3, correction L, 53 caracteres au plus), sans module externe ---
+def qr_matrice(texte):
+    octets = texte.encode()
+    if len(octets) > 53:
+        raise ValueError("adresse trop longue pour le QR code")
+    bits = "0100" + f"{len(octets):08b}" + "".join(f"{o:08b}" for o in octets) + "0000"
+    donnees = [int(bits[i:i + 8], 2) for i in range(0, len(bits), 8)]
+    donnees += [(236, 17)[i % 2] for i in range(55 - len(donnees))]
+
+    def produit(a, b):  # multiplication dans GF(256)
+        r = 0
+        while b:
+            if b & 1:
+                r ^= a
+            a = (a << 1) ^ (0x11D if a & 128 else 0)
+            b >>= 1
+        return r
+
+    generateur, racine = [1], 1
+    for _ in range(15):
+        generateur = [x ^ produit(y, racine) for x, y in zip(generateur + [0], [0] + generateur)]
+        racine = produit(racine, 2)
+    reste = [0] * 15
+    for o in donnees:
+        f = o ^ reste.pop(0)
+        reste.append(0)
+        reste = [r ^ produit(g, f) for r, g in zip(reste, generateur[1:])]
+    flux = "".join(f"{o:08b}" for o in donnees + reste)
+
+    n = 29
+    grille = [[None] * n for _ in range(n)]
+
+    def poser(x, y, noir):
+        if 0 <= x < n and 0 <= y < n:
+            grille[y][x] = bool(noir)
+
+    for i in range(n):
+        poser(6, i, i % 2 == 0)
+        poser(i, 6, i % 2 == 0)
+    for cx, cy in ((3, 3), (n - 4, 3), (3, n - 4)):
+        for dy in range(-4, 5):
+            for dx in range(-4, 5):
+                poser(cx + dx, cy + dy, max(abs(dx), abs(dy)) not in (2, 4))
+    for dy in range(-2, 3):
+        for dx in range(-2, 3):
+            poser(22 + dx, 22 + dy, max(abs(dx), abs(dy)) != 1)
+    fmt = 0b111011111000100  # correction L, masque 0
+    b = [(fmt >> i) & 1 for i in range(15)]
+    for i in range(6):
+        poser(8, i, b[i])
+    poser(8, 7, b[6])
+    poser(8, 8, b[7])
+    poser(7, 8, b[8])
+    for i in range(9, 15):
+        poser(14 - i, 8, b[i])
+    for i in range(8):
+        poser(n - 1 - i, 8, b[i])
+    for i in range(8, 15):
+        poser(8, n - 15 + i, b[i])
+    poser(8, n - 8, 1)
+
+    k, montee = 0, True
+    for droite in range(n - 1, 0, -2):
+        if droite <= 6:
+            droite -= 1
+        for y in (range(n - 1, -1, -1) if montee else range(n)):
+            for x in (droite, droite - 1):
+                if grille[y][x] is None:
+                    bit = k < len(flux) and flux[k] == "1"
+                    grille[y][x] = bit ^ ((x + y) % 2 == 0)
+                    k += 1
+        montee = not montee
+    return grille
 
 
 # --- Animation du logo (coordonnees sur une grille de 1254) ---
@@ -368,11 +488,17 @@ def application():
             ecran["toile"] = None
         ecran["phase"] = ""
 
+    suivi = {"relancer": False, "fin": 0, "duree": 0.0, "instant": time.time()}
+
     def lancer():
         fermer_ecran()
         if en_minage():
             return
         arret.clear()
+        pause.clear()
+        suivi["duree"] = 0.0
+        etat.update(estime=0.0, par_minute=0.0)
+        parts.update(acceptees=0, refusees=0)
         fil[0] = threading.Thread(target=miner, args=(etat["adresse"],), daemon=True)
         fil[0].start()
 
@@ -381,15 +507,29 @@ def application():
         c = ecran["toile"]
         c.delete("all")
         x, y = c.winfo_width() / 2, c.winfo_height() / 2
-        c.create_text(x, y - 150, text="Tapez ce code sur le controleur", fill="white", font=("Courier", 16, "bold"))
+        c.create_text(x, y - 270, text="Tapez ce code sur le controleur", fill="white", font=("Courier", 16, "bold"))
         for i, chiffre in enumerate(CODE_ACCES):
-            gauche = x - 243 + i * 82
-            c.create_rectangle(gauche, y - 100, gauche + 70, y, outline=VERT, width=2)
-            c.create_text(gauche + 35, y - 50, text=chiffre, fill=VERT, font=("Courier", 40, "bold"))
-        c.create_text(x, y + 45, text="Sur le telephone (meme Wi-Fi), ouvrez :", fill="white", font=("Courier", 13))
-        c.create_text(x, y + 80, text=ecran["url"], fill=VERT, font=("Courier", 18, "bold"))
+            gauche = x - 186 + i * 63
+            c.create_rectangle(gauche, y - 245, gauche + 54, y - 180, outline=VERT, width=2)
+            c.create_text(gauche + 27, y - 212, text=chiffre, fill=VERT, font=("Courier", 30, "bold"))
+        c.create_text(x, y - 150, text="Meme Wi-Fi : scannez le QR code ou ouvrez le lien", fill="white",
+                      font=("Courier", 12))
+        lien = c.create_text(x, y - 120, text=ecran["url"], fill=VERT, font=("Courier", 16, "underline"))
+        c.tag_bind(lien, "<Button-1>", lambda _: webbrowser.open(ecran["url"]))
+        c.tag_bind(lien, "<Enter>", lambda _: c.config(cursor="hand2"))
+        c.tag_bind(lien, "<Leave>", lambda _: c.config(cursor=""))
+        module = 7
+        matrice = qr_matrice(ecran["url"])
+        cote = (len(matrice) + 8) * module  # marge blanche de 4 modules
+        gauche, haut = x - cote / 2, y - 95
+        c.create_rectangle(gauche, haut, gauche + cote, haut + cote, fill="white", outline="white")
+        for j, ligne in enumerate(matrice):
+            for i, noir in enumerate(ligne):
+                if noir:
+                    px, py = gauche + (i + 4) * module, haut + (j + 4) * module
+                    c.create_rectangle(px, py, px + module, py + module, fill="black", outline="black")
         annuler = tk.Button(c, text="Annuler", command=fermer_ecran, font=("Courier", 12, "bold"))
-        c.create_window(x, y + 150, window=annuler)
+        c.create_window(x, haut + cote + 25, window=annuler)
 
     def animer():
         fermer_ecran()
@@ -414,7 +554,10 @@ def application():
         image()
 
     def demarrer():
-        if en_minage() or ecran["phase"]:
+        if en_minage():
+            pause.clear()  # reprise apres une pause
+            return
+        if ecran["phase"]:
             return
         adresse = champ.get().strip()
         if not FORMAT_ADRESSE.fullmatch(adresse):
@@ -444,6 +587,11 @@ def application():
     bouton.pack()
     sortie.pack(padx=16, pady=16)
 
+    def arreter():
+        fermer_ecran()
+        suivi.update(relancer=False, fin=0)
+        arret.set()
+
     def actualiser():
         while not commandes.empty():
             ordre = commandes.get()
@@ -454,8 +602,38 @@ def application():
             elif ordre == "demarrer":
                 demarrer()
             elif ordre == "pause":
-                fermer_ecran()
-                arret.set()
+                if en_minage():
+                    pause.set()
+            elif ordre == "arreter":
+                arreter()
+            elif ordre == "redemarrer":
+                if en_minage():
+                    arret.set()
+                    suivi["relancer"] = True
+                else:
+                    demarrer()
+            elif ordre in ("plus", "moins"):
+                n = reglage["coeurs"] + (1 if ordre == "plus" else -1)
+                reglage["coeurs"] = min(MAX_COEURS, max(1, n))
+            elif ordre.startswith("min"):
+                minutes = int(ordre[3:])
+                suivi["fin"] = time.time() + minutes * 60 if minutes else 0
+        maintenant = time.time()
+        if en_minage() and not pause.is_set():
+            ecoule = maintenant - suivi["instant"]
+            suivi["duree"] += ecoule
+            mh_s = float(etat["vitesse"].split()[0])
+            etat["estime"] += btc_theorique(mh_s, ecoule)
+            etat["par_minute"] = btc_theorique(mh_s, 60)
+        else:
+            etat["par_minute"] = 0.0
+        suivi["instant"] = maintenant
+        if suivi["fin"] and maintenant >= suivi["fin"]:
+            arreter()
+            print("Arret automatique.")
+        if suivi["relancer"] and not en_minage():
+            suivi["relancer"] = False
+            lancer()
         if ecran["phase"] == "code" and echecs[0] >= MAX_ECHECS:
             fermer_ecran()
             print("Telecommande bloquee apres 10 codes faux : relancez l'application.")
@@ -469,6 +647,8 @@ def application():
                 sortie.see("end")
                 etat["journal"] = (etat["journal"] + [m])[-6:]
         etat["actif"] = en_minage()
+        etat.update(pause=pause.is_set(), coeurs=reglage["coeurs"], duree=int(suivi["duree"]),
+                    reste=max(0, int(suivi["fin"] - time.time())) if suivi["fin"] else 0, **parts)
         bouton.config(text="ARRETER" if etat["actif"] else "DEMARRER")
         f.after(100, actualiser)
 
