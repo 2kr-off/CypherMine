@@ -1,8 +1,4 @@
-CypherMine
-
-application/cyphermine.py : l'application (PC ou Mac, Python 3 avec Tkinter).
-site/index.html : le site, a ouvrir dans un navigateur.
-logo/ : votre logo.
-anciennes-versions/ : premiers essais, inutiles pour l'application.
-
-Sur un ordinateur ordinaire, les gains de minage sont pratiquement nuls.
+Placez ces fichiers dans le meme dossier que index.html, puis ajoutez dans <head> :
+<link rel="icon" href="favicon.ico">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+Le site CypherMine fourni contient deja son favicon : rien a faire pour lui.
