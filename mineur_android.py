@@ -171,6 +171,15 @@ def lire_bloc():
 
 
 def miner(adresse):
+    """Mine jusqu'a l'ordre d'arret : apres une coupure, se reconnecte tout seul."""
+    while not arret.is_set():
+        session(adresse)
+        if not arret.is_set():
+            print("Connexion perdue : nouvelle tentative dans 30 secondes.")
+            arret.wait(30)
+
+
+def session(adresse):
     pool = None
     try:
         pool = Pool("solo.ckpool.org" if not HOTE else HOTE, PORT, adresse)
@@ -314,7 +323,7 @@ svg:not(#g) path{stroke-dasharray:1;animation:trace 1.6s both}svg circle{fill:#3
 <h3 style="color:#ff5b5b">Alerte : limite depassee</h3><p>Vous etes prevenu : au-dela de la limite, le telephone peut surchauffer, abimer sa batterie, ralentir, faire beaucoup de bruit, s'eteindre ou s'user plus vite. La temperature n'est pas mesurable sur tous les appareils.</p>
 <label style="display:flex;gap:10px;align-items:center;text-align:left"><input type=checkbox id=ok style="width:24px;height:24px;flex:none" onchange="$('su').disabled=!this.checked">Je comprends le risque et je valide mon choix.</label>
 <button id=su disabled onclick=valide()>Suivant</button><button onclick=annule()>Annuler</button></div>
-<h3>Arret automatique</h3><div class=r><button onclick="ordre('/min30')">30 min</button><button onclick="ordre('/min60')">1 h</button><button onclick="ordre('/min120')">2 h</button><button onclick="ordre('/min0')">Aucun</button></div>
+<h3>Arret automatique</h3><div class=r><button onclick="ordre('/min15')">15 min</button><button onclick="ordre('/min30')">30 min</button><button onclick="ordre('/min45')">45 min</button><button onclick="ordre('/min0')">Jamais</button></div>
 <p id=r></p><h3>Temperature</h3><p id=te role=status>--</p><h3>Statistiques</h3><p id=t>--</p>
 <h3>Versement sur mon compte</h3><p>Rien a transferer a la main : le compteur est une estimation, pas de l'argent. Si ce telephone trouve un bloc, le pool verse la recompense directement a votre adresse :</p><p id=ad style="overflow-wrap:anywhere">--</p>
 <h3>Solde de l'adresse</h3><p id=s>--</p><button onclick=solde()>Actualiser le solde</button>
@@ -477,7 +486,7 @@ const fin=sortir;sortir=t=>{fin(t);S.hidden=true;$('entrer').hidden=true;avant=f
 """
 
 ORDRES = ("valider", "demarrer", "pause", "arreter", "redemarrer", "accepter", *(f"p{v}" for v in range(10, 101, 10)),
-          "min0", "min30", "min60", "min120")
+          "min0", "min15", "min30", "min45")
 
 
 TEMP_MAX = 42  # temperature de la batterie
@@ -669,7 +678,7 @@ def qr_matrice(texte):
     return grille
 
 
-DUREE_AUTO = 30  # minutes : arret automatique par defaut
+DUREE_AUTO = 0  # minutes : 0 = pas d'arret automatique
 
 
 def application():
@@ -696,7 +705,7 @@ def application():
         duree = 0.0
         parts.update(acceptees=0, refusees=0)
         etat.update(estime=0.0, par_minute=0.0)
-        fin = fin or time.time() + DUREE_AUTO * 60
+        fin = fin or (time.time() + DUREE_AUTO * 60 if DUREE_AUTO else 0)
         fil = threading.Thread(target=miner, args=(saisie,), daemon=True)
         fil.start()
 
