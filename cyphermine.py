@@ -380,11 +380,11 @@ def code_acces():
     try:
         with open(FICHIER_CODE, encoding="utf-8") as f:
             code = f.read().strip()
-        if re.fullmatch(r"[0-9]{6}", code):
+        if re.fullmatch(r"[0-9]{12}", code):
             return code
     except (OSError, ValueError):
         pass
-    code = f"{secrets.randbelow(10**6):06d}"
+    code = f"{secrets.randbelow(10**12):012d}"
     try:
         with open(FICHIER_CODE, "w", encoding="utf-8") as f:
             f.write(code)
@@ -421,8 +421,8 @@ svg:not(#g) path{stroke-dasharray:1;animation:trace 1.6s both}svg circle{fill:#3
 <path pathLength=1 stroke-width=52 d="M810 295H487L314 426V565"/><path pathLength=1 stroke-width=52 d="M314 640V738L478 864H810"/>
 <path pathLength=1 stroke-width=52 d="M952 415H532L435 494V671L530 750H952"/><circle cx=810 cy=300 r=48 /><circle cx=314 cy=566 r=48 /><circle cx=810 cy=861 r=48 /></svg>
 <h1>CypherMine</h1>
-<div id=porte><p>Tapez le code a 6 chiffres affiche sur le PC.</p>
-<input id=c inputmode=numeric autocomplete=off maxlength=6 placeholder="------" aria-label="Code a 6 chiffres"><p id=m role=status></p></div>
+<div id=porte><div style="font-size:84px" role=img aria-label="Cadenas verrouille">&#128274;</div><p>Collez ou tapez le code a 12 chiffres affiche sur le PC.</p>
+<input id=c inputmode=numeric autocomplete=off maxlength=20 placeholder="---- ---- ----" aria-label="Code a 12 chiffres"><p id=m role=status></p></div>
 <div id=panneau hidden><div id=bt role=alert hidden style="border:3px solid #f7931a;border-radius:14px;padding:12px;margin-bottom:12px">
 <h2 style="color:#f7931a">Bloc trouve !</h2><p id=bs></p><a id=bl target=_blank rel=noopener>Verifier le bloc</a><a id=ba target=_blank rel=noopener>Verifier le paiement</a>
 <p><small>La recompense n'est depensable qu'apres 100 confirmations (environ 17 heures). Ne payez jamais de frais pour la recevoir.</small></p><button onclick=vu()>J'ai verifie, masquer</button></div>
@@ -477,126 +477,94 @@ if(!r.ok){const e=await r.json().catch(()=>({}));sortir(e.bloque?'Bloque apres 1
 async function valider(essai){c.disabled=true;$('m').textContent='Verification...';
 try{const e=await envoyer('/valider','POST',essai);if(!e)return;code=essai;garder(essai);$('porte').hidden=true;$('panneau').hidden=false;afficher(e)}
 catch(x){c.disabled=false;c.value='';$('m').textContent='PC injoignable. Ouvrez CypherMine sur le PC.'}}
-document.addEventListener('visibilitychange',()=>{if(!document.hidden&&lire())valider(lire())});
-c.oninput=()=>{c.value=c.value.replace(/\\D/g,'');if(c.value.length==6)valider(c.value)};
+c.oninput=()=>{c.value=c.value.replace(/\\D/g,'').slice(0,12);if(c.value.length==12)valider(c.value)};
 async function ordre(url){if(!code)return;try{const e=await envoyer(url,'POST',code);if(e)afficher(e)}catch(x){$('v').textContent='PC injoignable'}}
 let enCours=false;
 setInterval(async()=>{if(!code||enCours)return;enCours=true;try{const e=await envoyer('/etat','GET',code);if(e)afficher(e)}catch(x){$('v').textContent='PC injoignable'}enCours=false},1000);
 async function solde(){if(!adresse){$('s').textContent='Demarrez une premiere fois.';return}
 try{const x=await(await fetch('https://mempool.space/api/address/'+encodeURIComponent(adresse))).json(),t=x.chain_stats;
 $('s').textContent=((t.funded_txo_sum-t.spent_txo_sum)/1e8).toFixed(8)+' BTC (confirme)'}catch(x){$('s').textContent='Solde indisponible'}}
-if(lire())valider(lire())</script>"""
+</script>"""
 
 
-# --- Salle des machines en 3D ---
+# --- La chambre du mineur ---
 PAGE += r"""
 <style>
-#salle{position:fixed;inset:0;z-index:20;background:#05060d;overflow:hidden;perspective:900px;text-align:center;--n:#7c5cff}
+#salle{position:fixed;inset:0;z-index:20;background:#080a14;display:flex;flex-direction:column;align-items:center}
 #salle[hidden]{display:none}
-#monde,#monde *{transform-style:preserve-3d;box-sizing:border-box}
-#cam{position:absolute;left:50%;top:48%;width:0;height:0;transform-style:preserve-3d}
-#monde{position:absolute;transition:transform 1s cubic-bezier(.6,0,.2,1)}
-.mur{position:absolute;background:#121427;border:3px solid var(--n)}
-.fan{position:absolute;width:110px;height:110px;border-radius:50%;border:6px solid var(--n);box-shadow:0 0 30px var(--n);background:#080914}
-.fan::after{content:"";position:absolute;inset:6px;border-radius:50%;background:repeating-conic-gradient(var(--n) 0 25deg,transparent 0 72deg);animation:helice var(--v,2s) linear infinite;animation-play-state:var(--jeu,paused)}
-@keyframes helice{to{transform:rotate(360deg)}}
-#tele{position:absolute;left:-340px;top:-460px;width:680px;height:440px;background:#000;border:12px solid #222639;box-shadow:0 0 70px var(--n);transform:translateZ(-495px);color:#fff;padding:12px;font:30px/1.3 system-ui;overflow:hidden}
-#tele b{display:block;font-size:84px;line-height:1.1;color:#35ff7a}
-#tele svg{display:block;width:100%;height:80px;margin:12px 0;fill:none;stroke:#35ff7a;stroke-width:5}
-.meuble,.meuble *{position:absolute;cursor:pointer}
-.pivot{transition:transform 1s .5s}
-.ouvert .gauche{transform:rotateY(-115deg)}.ouvert .droite{transform:rotateY(115deg)}.ouvert .couvercle{transform:rotateX(105deg)}
-.nom[hidden]{display:none}
-.nom{width:200px;margin-left:-100px;padding:4px;border-radius:20px;background:#000c;border:2px solid var(--n);color:#fff;font:700 26px system-ui}
-.barre{position:absolute;top:12px;z-index:2;width:auto!important;padding:10px 16px!important;background:#000c!important;color:#fff!important;border:1px solid var(--n)!important}
-#menu{position:absolute;left:8px;right:8px;bottom:8px;z-index:2;max-width:440px;max-height:45%;overflow:auto;margin:auto;background:#0b0d1cee;border:2px solid var(--n);border-radius:16px;padding:12px;overflow-wrap:anywhere}
-#eclair{position:absolute;inset:0;background:#cfe8ff;opacity:0;pointer-events:none;z-index:1}
-#eclair.go{animation:flash .5s}
-@keyframes flash{20%{opacity:.8}}
-@media (prefers-reduced-motion:reduce){#monde,.meuble button{transition:none}.fan::after,#eclair.go{animation:none}}
+#salle>svg{width:100%;max-width:520px;height:auto;flex:1;min-height:0;filter:none;stroke:none;fill:#fff;font:700 13px system-ui;text-anchor:middle}
+#salle>svg path{stroke-dasharray:none;animation:none}
+#salle .o{cursor:pointer;outline:none}#salle .o:hover,#salle .o:focus-visible{filter:brightness(1.25)}
+#menu{width:100%;max-width:460px;max-height:38%;overflow:auto;box-sizing:border-box;padding:12px 14px calc(12px + env(safe-area-inset-bottom));background:#111528;border-top:1px solid #ffffff1f;border-radius:20px 20px 0 0;display:grid;grid-template-columns:1fr 1fr;gap:8px;align-content:start;overflow-wrap:anywhere}
+#menu h3,#menu p{grid-column:1/-1;margin:2px 0}#menu p{color:#aab3c5;font-size:14px}
+#menu button{margin:0;padding:11px;font-size:15px;background:#1d2340;color:#fff;border:1px solid #ffffff24}
+#menu button:first-of-type{background:#35ff7a;color:#02160a}
 </style>
-<button id=entrer hidden>Entrer dans la salle des machines</button>
-<div id=salle hidden><div id=cam><div id=monde></div></div>
-<button class=barre id=retour style="left:12px" aria-label="Revenir face a la tele" hidden>&#8592;</button>
-<button class=barre id=sortie style="right:12px">Commandes classiques</button>
-<div id=menu hidden></div><div id=eclair></div></div>
+<button id=entrer hidden>Entrer dans la chambre</button>
+<div id=salle hidden>
+<svg viewBox="0 0 400 540" aria-label="Chambre du mineur"><defs><linearGradient id=mur x1=0 y1=0 x2=0 y2=1><stop offset=0 stop-color="#1b2140"/><stop offset=1 stop-color="#0f1328"/></linearGradient><linearGradient id=sol x1=0 y1=0 x2=0 y2=1><stop offset=0 stop-color="#4a3226"/><stop offset=1 stop-color="#1e140f"/></linearGradient><linearGradient id=bois x1=0 y1=0 x2=0 y2=1><stop offset=0 stop-color="#b9814f"/><stop offset=1 stop-color="#6e4527"/></linearGradient><linearGradient id=arm x1=0 y1=0 x2=1 y2=0><stop offset=0 stop-color="#7b4d2d"/><stop offset=1 stop-color="#4a2c19"/></linearGradient><linearGradient id=alu x1=0 y1=0 x2=0 y2=1><stop offset=0 stop-color="#c5ccda"/><stop offset=1 stop-color="#5d6578"/></linearGradient><linearGradient id=ecr x1=0 y1=0 x2=0 y2=1><stop offset=0 stop-color="#0a2a1b"/><stop offset=1 stop-color="#030d09"/></linearGradient><linearGradient id=drap x1=0 y1=0 x2=0 y2=1><stop offset=0 stop-color="#6573d6"/><stop offset=1 stop-color="#323d8c"/></linearGradient><linearGradient id=ciel x1=0 y1=0 x2=0 y2=1><stop offset=0 stop-color="#0a1a45"/><stop offset=1 stop-color="#3b2a66"/></linearGradient><radialGradient id=halo><stop offset=0 stop-color="#35ff7a" stop-opacity=".28"/><stop offset=1 stop-color="#35ff7a" stop-opacity="0"/></radialGradient><radialGradient id=chaud><stop offset=0 stop-color="#ffd79a" stop-opacity=".45"/><stop offset=1 stop-color="#ffd79a" stop-opacity="0"/></radialGradient></defs><rect x=0 y=0 width=400 height=400 rx=0 fill="url(#mur)" /><rect x=0 y=400 width=400 height=140 rx=0 fill="url(#sol)" /><rect x=0 y=394 width=400 height=9 rx=0 fill="#090b16" /><path d="M20 403L-88 540" stroke="#000" stroke-opacity=".28" fill="none"/><path d="M65 403L-16 540" stroke="#000" stroke-opacity=".28" fill="none"/><path d="M110 403L56 540" stroke="#000" stroke-opacity=".28" fill="none"/><path d="M155 403L128 540" stroke="#000" stroke-opacity=".28" fill="none"/><path d="M200 403L200 540" stroke="#000" stroke-opacity=".28" fill="none"/><path d="M245 403L272 540" stroke="#000" stroke-opacity=".28" fill="none"/><path d="M290 403L344 540" stroke="#000" stroke-opacity=".28" fill="none"/><path d="M335 403L416 540" stroke="#000" stroke-opacity=".28" fill="none"/><path d="M380 403L488 540" stroke="#000" stroke-opacity=".28" fill="none"/><ellipse cx=200 cy=110 rx=190 ry=130 fill="url(#halo)"/><g transform="translate(14 30) scale(0.8 0.8) translate(-14 -30)"><rect x=14 y=30 width=62 height=104 rx=6 fill="#2a3152" /><rect x=19 y=35 width=52 height=94 rx=3 fill="url(#ciel)" /><path d="M45 35v94M19 82h52" stroke="#2a3152" stroke-width=4 /><ellipse cx=27 cy=46 rx=1.3 ry=1.3 fill="#fff"/><ellipse cx=62 cy=52 rx=1.3 ry=1.3 fill="#fff"/><ellipse cx=35 cy=68 rx=1.3 ry=1.3 fill="#fff"/><ellipse cx=55 cy=100 rx=1.3 ry=1.3 fill="#fff"/><ellipse cx=28 cy=112 rx=1.3 ry=1.3 fill="#fff"/><ellipse cx=64 cy=118 rx=1.3 ry=1.3 fill="#fff"/><ellipse cx=60 cy=66 rx=7 ry=7 fill="#f5edc9"/></g><g transform="translate(206 62) scale(0.84 0.84) translate(-206 -10)"><g class=o data-o=grand tabindex=0 role=button aria-label="Grand écran"><rect x=92 y=16 width=236 height=146 rx=12 fill="#000" fill-opacity=".45"/><rect x=88 y=10 width=236 height=146 rx=12 fill="url(#alu)" /><rect x=92 y=14 width=228 height=138 rx=9 fill="url(#ecr)" /><text x=206 y=33 fill="#8fb5a0" style="font-size:10px;letter-spacing:2px">BITCOIN MINÉS</text><text id=g-btc x=206 y=68 fill="#ffa62b" style="font-size:32px;font-weight:800">0 BTC</text><text id=g-est x=206 y=86 fill="#c8d6ce" style="font-size:10px">Estimation : --</text><path d="M110 97h192" stroke="#35ff7a" stroke-opacity=".3"/><text x=206 y=113 fill="#8fb5a0" style="font-size:10px;letter-spacing:2px">VITESSE DU MINAGE</text><text id=g-vit x=206 y=142 fill="#35ff7a" style="font-size:27px;font-weight:800">--</text><rect x=164.0 y=157 width=84 height=21 rx=10.5 fill="#070a12" fill-opacity=".82" stroke="#ffffff" stroke-opacity=".18"/><text x=206 y=172 style="font-size:11px">Grand écran</text></g></g><g transform="translate(396 400) scale(1.34 1.2) translate(-396 -400)"><g class=o data-o=porte tabindex=0 role=button aria-label="Quitter le mineur"><rect x=328 y=172 width=66 height=228 rx=4 fill="#2b1a10" /><rect x=333 y=177 width=56 height=223 rx=2 fill="url(#arm)" /><rect x=340 y=188 width=42 height=82 rx=3 fill="none" stroke="#000" stroke-opacity=".35" stroke-width="3"/><rect x=340 y=292 width=42 height=92 rx=3 fill="none" stroke="#000" stroke-opacity=".35" stroke-width="3"/><ellipse cx=342 cy=282 rx=4.5 ry=4.5 fill="#ffd166"/><rect x=336 y=126 width=56 height=36 rx=8 fill="#a3242f" /><text x=364 y=141 style="font-size:10px">Quitter le</text><text x=364 y=154 style="font-size:10px">mineur</text></g></g><g transform="translate(2 400) scale(1.26 1.2) translate(-2 -400)"><g class=o data-o=armoire tabindex=0 role=button aria-label="Armoire : puissance"><ellipse cx=41 cy=401 rx=42 ry=7 fill="#000" opacity=".45"/><rect x=6 y=176 width=70 height=222 rx=5 fill="url(#arm)" /><rect x=2 y=170 width=78 height=10 rx=3 fill="#8d5c38" /><rect x=11 y=186 width=29 height=166 rx=2 fill="none" stroke="#000" stroke-opacity=".3" stroke-width="2"/><rect x=43 y=186 width=29 height=166 rx=2 fill="none" stroke="#000" stroke-opacity=".3" stroke-width="2"/><rect x=34 y=258 width=3 height=34 rx=1 fill="url(#alu)" /><rect x=46 y=258 width=3 height=34 rx=1 fill="url(#alu)" /><rect x=11 y=358 width=61 height=32 rx=2 fill="none" stroke="#000" stroke-opacity=".3" stroke-width="2"/><rect x=31 y=372 width=20 height=4 rx=2 fill="url(#alu)" /><rect x=11.0 y=204 width=60 height=21 rx=10.5 fill="#070a12" fill-opacity=".82" stroke="#ffffff" stroke-opacity=".18"/><text x=41 y=219 style="font-size:11px">Armoire</text><rect x=8.0 y=225 width=66 height=21 rx=10.5 fill="#070a12" fill-opacity=".82" stroke="#ffffff" stroke-opacity=".18"/><text x=41 y=240 style="font-size:11px">Puissance</text></g></g><g transform="translate(200 400) scale(0.76 0.76) translate(-200 -400)"><ellipse cx=200 cy=404 rx=125 ry=9 fill="#000" opacity=".4"/><rect x=98 y=322 width=9 height=80 rx=2 fill="#3d4356" /><rect x=294 y=322 width=9 height=80 rx=2 fill="#3d4356" /><rect x=86 y=308 width=230 height=15 rx=4 fill="url(#bois)" /><rect x=234 y=323 width=60 height=44 rx=3 fill="#7a4f2e" /><rect x=254 y=343 width=20 height=4 rx=2 fill="url(#alu)" /><g class=o data-o=pc tabindex=0 role=button aria-label="Écran du PC"><rect x=132 y=200 width=126 height=82 rx=7 fill="url(#alu)" /><rect x=136 y=204 width=118 height=72 rx=4 fill="url(#ecr)" /><text id=p-etat x=195 y=232 fill="#35ff7a" style="font-size:14px">CypherMine</text><rect x=156 y=256 width=7 height=6 rx=1 fill="#35ff7a" opacity=".7"/><rect x=167 y=251 width=7 height=11 rx=1 fill="#35ff7a" opacity=".7"/><rect x=178 y=254 width=7 height=8 rx=1 fill="#35ff7a" opacity=".7"/><rect x=189 y=247 width=7 height=15 rx=1 fill="#35ff7a" opacity=".7"/><rect x=200 y=250 width=7 height=12 rx=1 fill="#35ff7a" opacity=".7"/><rect x=211 y=244 width=7 height=18 rx=1 fill="#35ff7a" opacity=".7"/><rect x=222 y=248 width=7 height=14 rx=1 fill="#35ff7a" opacity=".7"/><rect x=188 y=282 width=14 height=20 rx=1 fill="url(#alu)" /><rect x=172 y=301 width=46 height=7 rx=3 fill="url(#alu)" /><rect x=151.0 y=179 width=88 height=21 rx=10.5 fill="#070a12" fill-opacity=".82" stroke="#ffffff" stroke-opacity=".18"/><text x=195 y=194 style="font-size:13px">Écran du PC</text></g><ellipse cx=108 cy=262 rx=38 ry=44 fill="url(#chaud)"/><path d="M106 306V262l12-18" stroke="#c5ccda" stroke-width=3 fill="none"/><path d="M108 236l24 8-10 16z" fill="#ffd79a"/><rect x=94 y=304 width=24 height=5 rx=2 fill="#c5ccda" /><rect x=150 y=310 width=76 height=9 rx=3 fill="#151926" stroke="#35ff7a" stroke-opacity=".8"/><ellipse cx=240 cy=314 rx=8 ry=5 fill="#151926" stroke="#8b93a7"/><g class=o data-o=pc tabindex=0 role=button aria-label="PC"><rect x=270 y=234 width=40 height=74 rx=5 fill="#10131f" stroke="#8b93a7"/><ellipse cx=290 cy=258 rx=12 ry=12 fill="#05070d" stroke="#35ff7a" stroke-width="3"/><ellipse cx=290 cy=287 rx=12 ry=12 fill="#05070d" stroke="#35ff7a" stroke-width="3"/><rect x=273.0 y=211 width=34 height=21 rx=10.5 fill="#070a12" fill-opacity=".82" stroke="#ffffff" stroke-opacity=".18"/><text x=290 y=226 style="font-size:13px">PC</text></g><rect x=134.0 y=327 width=108 height=21 rx=10.5 fill="#070a12" fill-opacity=".82" stroke="#ffffff" stroke-opacity=".18"/><text x=188 y=342 style="font-size:13px">Clavier et souris</text><rect x=134.0 y=355 width=62 height=21 rx=10.5 fill="#070a12" fill-opacity=".82" stroke="#ffffff" stroke-opacity=".18"/><text x=165 y=370 style="font-size:13px">Bureau</text></g><ellipse cx=290 cy=480 rx=86 ry=30 fill="#2c3566" opacity=".75"/><ellipse cx=290 cy=480 rx=66 ry=22 fill="none" stroke="#8d97d8" stroke-opacity=".5"/><g class=o data-o=lit tabindex=0 role=button aria-label="Lit : minuterie"><ellipse cx=118 cy=522 rx=118 ry=11 fill="#000" opacity=".45"/><rect x=8 y=424 width=20 height=98 rx=7 fill="url(#bois)" /><rect x=24 y=466 width=190 height=46 rx=9 fill="#eef1f8" /><rect x=34 y=448 width=56 height=28 rx=12 fill="#fff" /><path d="M84 462h120q16 0 16 16v36H84z" fill="url(#drap)"/><rect x=84 y=462 width=16 height=52 rx=2 fill="#aab3f0" /><rect x=22 y=510 width=200 height=11 rx=3 fill="url(#bois)" /><rect x=212 y=448 width=14 height=76 rx=5 fill="url(#bois)" /><rect x=104.0 y=477 width=96 height=21 rx=10.5 fill="#070a12" fill-opacity=".82" stroke="#ffffff" stroke-opacity=".18"/><text x=152 y=492 style="font-size:11px">Lit · Minuterie</text></g></svg>
+<div id=menu></div></div>
 <script>
 (()=>{
-const M=$('monde'),S=$('salle'),menu=$('menu');let e=null,ouvert=null,avant=false,parts=null;
-function el(parent,cls,css,tag){const x=document.createElement(tag||'div');x.className=cls;x.style.cssText=css;parent.append(x);return x}
-function mur(w,h,t){return el(M,'mur','width:'+w+'px;height:'+h+'px;left:'+(-w/2)+'px;top:'+(-h/2)+'px;transform:'+t)}
-const haut='translateY(-380px) ';
-const fond=mur(720,1400,haut+'translateZ(-500px)'),g=mur(1100,1400,haut+'translateX(-360px) translateZ(50px) rotateY(90deg)'),dr=mur(1100,1400,haut+'translateX(360px) translateZ(50px) rotateY(-90deg)');
-mur(720,1100,'translateY(320px) translateZ(50px) rotateX(90deg)').style.background='repeating-linear-gradient(90deg,#2b2030 0 78px,#17121d 78px 82px)';
-for(const [m,x] of [[g,1030],[dr,70]])el(m,'fan','left:'+(x-55)+'px;top:700px');
-const tele=el(M,'','');tele.id='tele';
-const BOIS='repeating-linear-gradient(90deg,#8a5630 0 11px,#9a6438 11px 19px,#744522 19px 25px)',CHENE='repeating-linear-gradient(90deg,#b98a55 0 14px,#c99a63 14px 23px,#a87945 23px 30px)',ACIER='linear-gradient(105deg,#8f99a6,#eef2f6 45%,#9aa4b1)',NOIR='#171922',OR='linear-gradient(90deg,#a97b1f,#ffe08a,#a97b1f)';
-function groupe(p,x,y,z,c){return el(p,c||'','transform:translate3d('+x+'px,'+y+'px,'+z+'px)')}
-function boite(p,x,y,z,w,h,d,c){const b=groupe(p,x,y,z);
-for(const [W,H,t,o] of [[w,h,'translateZ('+d/2+'px)',0],[w,h,'rotateY(180deg) translateZ('+d/2+'px)',.45],[d,h,'rotateY(90deg) translateZ('+w/2+'px)',.3],[d,h,'rotateY(-90deg) translateZ('+w/2+'px)',.18],[w,d,'rotateX(90deg) translateZ('+h/2+'px)',-.15],[w,d,'rotateX(-90deg) translateZ('+h/2+'px)',.55]]){
-const k=o<0?'rgba(255,255,255,'+-o+')':'rgba(0,0,0,'+o+')';
-el(b,'','width:'+W+'px;height:'+H+'px;left:'+-W/2+'px;top:'+-H/2+'px;transform:'+t+';background:linear-gradient('+k+','+k+'),'+c)}return b}
-function caisson(m,w,h,d,pied,c,fond){const y=-pied-h/2;boite(m,0,y,-d/2+4,w,h,8,fond||c);for(const x of [-w/2+5,w/2-5])boite(m,x,y,0,10,h,d,c);boite(m,0,-pied-h+5,0,w,10,d,c);boite(m,0,-pied-5,0,w,10,d,c)}
-function porte(m,x,y,z,w,h,sens,c,poignee){const v=el(groupe(m,x,y,z),'pivot '+(sens>0?'gauche':'droite'),'');boite(v,sens*w/2,0,0,w,h,9,c);boite(v,sens*w/2,0,6,w-24,h-30,3,c);boite(v,sens*(w-13),0,13,7,46,9,poignee)}
-const SITE_OFFICIEL='https://2kr-off.github.io/CypherMine/'; // adresse complete du site officiel, commencant par https://
-function ventilo(p,x,y,z,t){el(groupe(p,x,y,z),'fan','width:'+t+'px;height:'+t+'px;left:'+-t/2+'px;top:'+-t/2+'px;border-width:4px')}
-function texte(p,x,y,z,w,h,css){return el(p,'','width:'+w+'px;height:'+h+'px;left:'+-w/2+'px;top:'+-h/2+'px;transform:translate3d('+x+'px,'+y+'px,'+z+'px);text-align:center;font:700 16px system-ui;color:#fff;'+css)}
-const FABRIQUE={
-armoire(m){for(const x of [-100,100])for(const z of [-45,45])boite(m,x,-180,z,10,360,10,ACIER);
-for(let r=0;r<4;r++){const y=-58-r*86;boite(m,0,y+36,0,210,8,104,NOIR);boite(m,0,y,0,180,62,88,ACIER);for(const x of [-52,8]){boite(m,x,y,46,56,56,4,NOIR);ventilo(m,x,y,50,50)}for(let i=0;i<3;i++)boite(m,62,y-16+i*16,46,22,6,3,i?'#35ff7a':'#f7931a')}},
-frigo(m){boite(m,0,-12,0,160,24,100,NOIR);boite(m,0,-125,0,140,200,80,ACIER);for(const y of [-175,-75]){boite(m,0,y,41,100,94,3,NOIR);ventilo(m,0,y,45,88)}
-for(const x of [-52,52]){boite(m,x,-260,0,16,70,16,'#22d3ff');boite(m,x/2,-296,0,68,16,16,'#22d3ff')}boite(m,0,-250,0,40,50,40,'rgba(34,211,255,.6)')},
-etagere(m){boite(m,0,-165,0,170,330,80,NOIR);for(let r=0;r<9;r++){const y=-30-r*34;boite(m,0,y,42,150,28,5,'#2b303d');for(let i=0;i<5;i++)boite(m,-58+i*13,y,46,6,6,3,(i+r)%3?'#35ff7a':'#22d3ff');boite(m,44,y,46,46,5,3,'#596070')}},
-bureau(m){boite(m,0,-118,0,280,14,130,CHENE);for(const x of [-128,128])for(const z of [-52,52])boite(m,x,-55,z,13,112,13,NOIR);
-boite(m,-20,-129,-30,70,8,44,NOIR);boite(m,-20,-150,-38,16,40,12,NOIR);boite(m,-20,-232,-38,212,132,10,NOIR);
-const e=texte(m,-20,-232,-31,196,116,'padding:14px 6px;background:#04130a;border:2px solid #35ff7a');
-el(e,'','position:static;font-size:24px;color:#35ff7a').textContent='CYPHERMINE';el(e,'','position:static;margin-top:8px').textContent='Site officiel';
-el(e,'','position:static;font-size:13px;overflow-wrap:anywhere').textContent=SITE_OFFICIEL.replace('https://','');
-boite(m,-30,-130,30,120,7,40,'repeating-linear-gradient(90deg,#222 0 8px,#35ff7a 8px 10px)');boite(m,56,-133,34,18,12,28,NOIR);
-boite(m,114,-165,-18,42,82,80,NOIR);boite(m,114,-165,24,6,62,2,'#35ff7a');ventilo(m,114,-180,27,30)},
-coffre(m){boite(m,0,-62,0,140,116,100,'linear-gradient(120deg,#3a414d,#646d7c,#353b46)');for(const x of [-55,55])boite(m,x,-4,0,22,8,90,NOIR);
-texte(m,0,-62,52,86,86,'border-radius:50%;background:#f7931a;font-size:58px;line-height:82px;border:3px solid #ffe08a').textContent='₿'}};
-const MEUBLES={
-frigo:['Froid',-305,-464,0,160,310,100,.6],
-etagere:['Serveur',-154,-468,0,170,330,80,.65],
-bureau:['Poste CypherMine',0,-450,0,280,300,140,.7],
-coffre:['Coffre BTC',151,-458,0,140,125,100,.75],
-armoire:['Mineurs',298,-468,0,230,360,110,.5]};
-for(const [id,[nom,x,z,r,w,h,,t]] of Object.entries(MEUBLES)){
-const m=el(M,'meuble','transform:translate3d('+x+'px,320px,'+z+'px) rotateY('+r+'deg) scale3d('+t+','+t+','+t+')');FABRIQUE[id](m);
-el(m,'nom','transform:translate3d(0,'+(-h-45)+'px,20px) rotateY('+-r+'deg)').textContent=nom;if(id==='bureau')m.lastChild.hidden=true;
-m.setAttribute('role','button');m.setAttribute('aria-label',nom);m.tabIndex=0;m.onclick=()=>aller(id,x,320-h*t/2,z,r);m.onkeydown=k=>{if(k.key==='Enter')m.click()};MEUBLES[id].push(m)}
-function camera(t){M.style.transform=t}
-function aller(id,x,y,z,r){retour();ouvert=id;MEUBLES[id][8].classList.add('ouvert');camera('translateZ(420px) translateY(-60px) rotateY('+(-r)+'deg) translate3d('+(-x)+'px,'+(-y)+'px,'+(-z)+'px)');$('retour').hidden=false;dessiner()}
-function retour(){if(ouvert)MEUBLES[ouvert][8].classList.remove('ouvert');ouvert=null;menu.hidden=true;$('retour').hidden=true;camera('none')}
-function ligne(t){el(menu,'','margin:6px 0').textContent=t}
-function bouton(t,f){const b=el(menu,'','','button');b.textContent=t;b.onclick=f}
-function puissance(d){let v=Math.max(10,Math.min(100,e.puissance+d));if(v>e.limite&&!e.accepte){v=e.limite;dessiner('Limite atteinte. Pour la depasser, validez l alerte dans les commandes classiques.');}ordre('/p'+v)}
-let note='',histo=[];
-function dessiner(n){if(n)note=n;if(!ouvert||!e)return;menu.hidden=false;menu.textContent='';
-if(ouvert==='armoire'){ligne('Puissance : '+e.puissance+' % (conseil '+e.conseil+' %)');bouton('Moins vite',()=>puissance(-10));bouton('Plus vite',()=>puissance(10));if(note)ligne(note)}
-if(ouvert==='bureau'){bouton('Demarrer',()=>ordre('/demarrer'));bouton('Pause',()=>ordre('/pause'));bouton('Arreter',()=>ordre('/arreter'));if(SITE_OFFICIEL)bouton('Ouvrir le site officiel',()=>open(SITE_OFFICIEL,'_blank','noopener'));else ligne('Site officiel : lien a ajouter')}
-if(ouvert==='frigo'){ligne('Temperature : '+e.temp)}
-if(ouvert==='etagere'){ligne('Vitesse : '+e.vitesse);ligne('Parts acceptees '+e.acceptees+', refusees '+e.refusees);ligne('Duree : '+Math.floor(e.duree/60)+' min');e.journal.slice(-3).forEach(ligne)}
-if(ouvert==='coffre'){ligne('Adresse de versement : '+(e.adresse||'--'));ligne(e.bloc?'Un bloc a ete envoye au pool : verifiez dans les commandes classiques.':'Coffre vide : aucun bloc trouve.')}}
-$('retour').onclick=()=>{note='';retour()};
-$('sortie').onclick=()=>{S.hidden=true;$('entrer').hidden=false};
-$('entrer').onclick=()=>{S.hidden=false;taille();retour()};
-function taille(){$('cam').style.transform='scale('+Math.min(innerWidth/505,innerHeight/760)+')'}
-addEventListener('resize',taille);
-function maj(x){const avantMenu=e&&JSON.stringify([e.puissance,e.temp,e.vitesse,e.acceptees,e.refusees,e.journal,e.bloc]);e=x;$('entrer').hidden=!S.hidden;
-if(x.actif&&!avant){S.hidden=false;$('entrer').hidden=true;taille()}avant=x.actif;
-const tourne=x.actif&&!x.pause;S.style.setProperty('--jeu',tourne?'running':'paused');S.style.setProperty('--v',(1.8-x.puissance/62)+'s');
-const t=parseFloat((String(x.temp).match(/\d+([.,]\d+)?/)||[0])[0]);S.style.setProperty('--n',t>=75?'#ff4d4d':t>=60?'#ff9f1a':'#7c5cff');
-tele.textContent='';ligneTele('MINAGE DE BITCOIN');el(tele,'','','b').textContent=x.bloc&&x.bloc.statut==='accepte'?'1 bloc':'0 BTC';ligneTele('réellement minés');
-histo=histo.concat(tourne?parseFloat(x.vitesse)||0:0).slice(-60);const haut2=Math.max(...histo,.01);
-const G='http://www.w3.org/2000/svg',svg=document.createElementNS(G,'svg'),l=document.createElementNS(G,'polyline');svg.setAttribute('viewBox','0 0 590 170');l.setAttribute('points',histo.map((v,i)=>i*590/Math.max(histo.length-1,1)+','+(165-v/haut2*155)).join(' '));svg.append(l);tele.append(svg);
-ligneTele((tourne?x.vitesse:'À l’arrêt')+' · '+x.puissance+' %');ligneTele('Parts acceptées : '+x.acceptees);ligneTele('Estimation : '+x.estime.toFixed(12)+' BTC');
-if(parts!==null&&x.acceptees>parts){const f=$('eclair');f.classList.remove('go');void f.offsetWidth;f.classList.add('go')}parts=x.acceptees;
-if(avantMenu!==JSON.stringify([x.puissance,x.temp,x.vitesse,x.acceptees,x.refusees,x.journal,x.bloc]))dessiner()}
-function ligneTele(t){el(tele,'','').textContent=t}
+const S=$('salle'),menu=$('menu');let e=null,ouvert='pc',avant=false,cle='';
+const SITE_OFFICIEL='https://2kr-off.github.io/CypherMine/';
+function el(t,texte,f){const x=document.createElement(t);x.textContent=texte;if(f)x.onclick=f;menu.append(x)}
+function sortie(){S.hidden=true;$('entrer').hidden=false}
+function dessiner(){if(!e)return;menu.textContent='';
+if(ouvert==='pc'){el('h3','PC du mineur');el('button','Démarrer',()=>ordre('/demarrer'));el('button','Pause',()=>ordre('/pause'));el('button','Arrêter le minage',()=>ordre('/arreter'));el('button','Commandes classiques',sortie);el('button','Site officiel',()=>open(SITE_OFFICIEL,'_blank','noopener'))}
+if(ouvert==='grand'){el('h3','Grand écran');el('p','Vitesse : '+e.vitesse);el('p','Parts acceptées : '+e.acceptees+', refusées : '+e.refusees);el('p','L’estimation n’est pas de l’argent : rien n’est versé sans un bloc entier.')}
+if(ouvert==='armoire'){el('h3','Armoire : puissance '+e.puissance+' %');el('button','Moins vite',()=>ordre('/p'+Math.max(10,e.puissance-10)));el('button','Plus vite',()=>ordre('/p'+Math.min(e.accepte?100:e.limite,e.puissance+10)));el('p','Limite : '+e.limite+' %. '+e.temp)}
+if(ouvert==='lit'){el('h3','Lit : minuterie');for(const [m,n] of [[15,'15 min'],[30,'30 min'],[45,'45 min'],[0,'Jamais']])el('button',n,()=>ordre('/min'+m));el('p',e.reste?'Arrêt dans '+Math.ceil(e.reste/60)+' min':'Pas d’arrêt automatique')}
+if(ouvert==='porte'){el('h3','Quitter le mineur ?');el('button','Arrêter le minage et quitter',async()=>{await ordre('/arreter');sortie()});el('button','Quitter la chambre (le minage continue)',sortie)}}
+for(const o of S.querySelectorAll('.o')){o.onclick=()=>{ouvert=o.dataset.o;dessiner()};o.onkeydown=k=>{if(k.key==='Enter')o.onclick()}}
+$('entrer').onclick=()=>{S.hidden=false;$('entrer').hidden=true;dessiner()};
+function maj(x){e=x;if(x.actif&&!avant)S.hidden=false;avant=x.actif;$('entrer').hidden=!S.hidden;
+const tourne=x.actif&&!x.pause;
+$('g-btc').textContent=x.bloc&&x.bloc.statut==='accepte'?'1 bloc trouvé':'0 BTC';
+$('g-est').textContent='Estimation : '+x.estime.toFixed(12)+' BTC';
+$('g-vit').textContent=tourne?x.vitesse:'À l’arrêt';
+$('p-etat').textContent=tourne?'Minage…':x.pause?'En pause':'CypherMine';
+const k=JSON.stringify([x.puissance,x.temp,x.vitesse,x.acceptees,x.refusees,x.accepte,Math.ceil(x.reste/60)]);if(k!==cle){cle=k;dessiner()}}
 const base=afficher;afficher=x=>{base(x);maj(x)};
 const fin=sortir;sortir=t=>{fin(t);S.hidden=true;$('entrer').hidden=true;avant=false};
+})();
+</script>
+"""
+
+# --- Cadenas sur le mineur floute, ouverture animee, mouvements fluides ---
+PAGE += r"""
+<style>
+#salle{transition:filter 1s ease,transform 1s ease;animation:entree .5s ease both}
+body.verrou #salle{filter:blur(9px) brightness(.55);transform:scale(1.04);pointer-events:none;user-select:none}
+body.verrou #porte{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:40;width:min(90vw,360px);max-height:94vh;overflow:auto;box-sizing:border-box;padding:18px;border-radius:22px;background:#0b0f18d9;border:1px solid #ffffff26;box-shadow:0 20px 60px #000a}
+#ouverture{position:fixed;inset:0;z-index:50;display:grid;place-items:center;pointer-events:none;animation:partir .45s ease 1.15s forwards}
+#ouverture>svg{width:150px;height:170px;fill:none;stroke:#35ff7a;stroke-width:9;stroke-linecap:round;overflow:visible;filter:drop-shadow(0 0 18px #35ff7a);animation:bond 1.2s cubic-bezier(.2,.9,.3,1) both}
+#ouverture>svg path{stroke-dasharray:none;animation:none}
+#ouverture .anse{transform-origin:90px 75px;animation:ouvrir .7s cubic-bezier(.3,1.5,.5,1) .3s forwards}
+body #c{font-size:24px;letter-spacing:.12em}
+@keyframes ouvrir{40%{transform:translateY(-22px)}100%{transform:translateY(-22px) rotate(38deg)}}
+@keyframes bond{0%{transform:scale(.6);opacity:0}30%{transform:scale(1.08);opacity:1}100%{transform:scale(1)}}
+@keyframes partir{to{opacity:0;transform:scale(1.35)}}
+@keyframes entree{from{opacity:0}}
+button,a{transition:transform .2s ease,filter .2s ease,background-color .3s ease}
+button:active,a:active{transform:scale(.96)}
+#salle .o{transition:filter .3s ease}
+@media (prefers-reduced-motion:reduce){#salle,#ouverture,#ouverture *{animation:none!important;transition:none!important}#ouverture{display:none}}
+</style>
+<script>
+(()=>{
+const S=$('salle'),P=$('porte');
+function verrouiller(){document.body.classList.add('verrou');S.hidden=false;S.inert=true;$('entrer').hidden=true}
+new MutationObserver(()=>{
+if(!P.hidden||!document.body.classList.contains('verrou'))return;
+document.body.classList.remove('verrou');S.inert=false;S.hidden=false;$('entrer').hidden=true;
+const o=document.createElement('div');o.id='ouverture';
+o.innerHTML='<svg viewBox="0 0 120 140"><path class="anse" d="M30 70V45a30 30 0 0 1 60 0v25"/><rect x="18" y="68" width="84" height="66" rx="14" fill="#06150d"/><path d="M60 92v18"/></svg>';
+document.body.append(o);setTimeout(()=>o.remove(),1700);
+if(navigator.vibrate)navigator.vibrate(60)}).observe(P,{attributes:true,attributeFilter:['hidden']});
+const fermer=sortir;sortir=t=>{fermer(t);verrouiller()};
+S.addEventListener('click',k=>{if(k.target.closest('.o'))$('menu').animate([{opacity:0,transform:'translateY(14px)'},{opacity:1,transform:'none'}],{duration:280,easing:'ease-out'})});
+verrouiller();
 })();
 </script>
 """
@@ -893,6 +861,17 @@ def application():
     vitesse = tk.Label(f, text="0.00 MH/s", bg="black", fg=VERT, font=("Courier", 30, "bold"))
     vitesse.pack(pady=12)
     sortie = tk.Text(f, width=60, height=12, **style)
+
+    def copier():
+        f.clipboard_clear()
+        f.clipboard_append(CODE_ACCES)
+        etiquette.config(text="Code copie ! Collez-le dans le controleur")
+        f.after(2000, lambda: etiquette.config(text=texte_code))
+
+    texte_code = "\U0001F512 Code : " + " ".join(CODE_ACCES[i:i + 4] for i in range(0, 12, 4)) + " (cliquer pour copier)"
+    etiquette = tk.Label(f, text=texte_code, cursor="hand2", **style)
+    etiquette.pack(pady=(0, 8))
+    etiquette.bind("<Button-1>", lambda _: copier())
     fil = [None]
     # phase : "" (repos), "animation" ou "code"
     ecran = {"phase": "", "appaire": False, "url": "", "tache": None, "toile": None}
@@ -929,10 +908,17 @@ def application():
         c.delete("all")
         x, y = c.winfo_width() / 2, c.winfo_height() / 2
         c.create_text(x, y - 270, text="Tapez ce code sur le controleur", fill="white", font=("Courier", 16, "bold"))
-        for i, chiffre in enumerate(CODE_ACCES):
-            gauche = x - 186 + i * 63
-            c.create_rectangle(gauche, y - 245, gauche + 54, y - 180, outline=VERT, width=2)
-            c.create_text(gauche + 27, y - 212, text=chiffre, fill=VERT, font=("Courier", 30, "bold"))
+        groupes = " ".join(CODE_ACCES[i:i + 4] for i in range(0, 12, 4))
+        numero = c.create_text(x, y - 218, text=groupes, fill=VERT, font=("Courier", 30, "bold"))
+        info = c.create_text(x, y - 184, text="Cliquez sur le code pour le copier", fill="white", font=("Courier", 12))
+
+        def copier_ici(_):
+            copier()
+            c.itemconfig(info, text="Code copie !")
+
+        c.tag_bind(numero, "<Button-1>", copier_ici)
+        c.tag_bind(numero, "<Enter>", lambda _: c.config(cursor="hand2"))
+        c.tag_bind(numero, "<Leave>", lambda _: c.config(cursor=""))
         c.create_text(x, y - 150, text="Meme Wi-Fi : scannez le QR code ou ouvrez le lien", fill="white",
                       font=("Courier", 12))
         lien = c.create_text(x, y - 120, text=ecran["url"], fill=VERT, font=("Courier", 16, "underline"))
