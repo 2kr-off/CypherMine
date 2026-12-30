@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """CypherMine : application. Rien ne demarre sans un clic sur Demarrer."""
 import base64
+import ctypes
+import shutil
 import hashlib
 import json
 import multiprocessing as mp
@@ -29,7 +31,107 @@ def dsha256(data):
     return hashlib.sha256(hashlib.sha256(data).digest()).digest()
 
 
+# --- Moteur rapide en C : compile au premier lancement si un compilateur existe ---
+SOURCE_C = r"""
+#include <stdint.h>
+#include <string.h>
+#define R(x,n) (((x)>>(n))|((x)<<(32-(n))))
+static const uint32_t K[64]={
+0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2};
+static const uint32_t H0[8]={0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19};
+static void tour(uint32_t *s,const uint32_t *m){
+  uint32_t w[64],v[8];int i;
+  for(i=0;i<16;i++)w[i]=m[i];
+  for(;i<64;i++)w[i]=w[i-16]+(R(w[i-15],7)^R(w[i-15],18)^(w[i-15]>>3))+w[i-7]+(R(w[i-2],17)^R(w[i-2],19)^(w[i-2]>>10));
+  memcpy(v,s,32);
+#define T(a,b,c,d,e,f,g,h,j) { uint32_t t=h+(R(e,6)^R(e,11)^R(e,25))+(g^(e&(f^g)))+K[j]+w[j]; d+=t; h=t+(R(a,2)^R(a,13)^R(a,22))+((a&b)|(c&(a|b))); }
+  {uint32_t a=v[0],b=v[1],c=v[2],d=v[3],e=v[4],f=v[5],g=v[6],h=v[7];
+  for(i=0;i<64;i+=8){
+    T(a,b,c,d,e,f,g,h,i) T(h,a,b,c,d,e,f,g,i+1) T(g,h,a,b,c,d,e,f,i+2) T(f,g,h,a,b,c,d,e,i+3)
+    T(e,f,g,h,a,b,c,d,i+4) T(d,e,f,g,h,a,b,c,i+5) T(c,d,e,f,g,h,a,b,i+6) T(b,c,d,e,f,g,h,a,i+7)
+  }
+  s[0]+=a;s[1]+=b;s[2]+=c;s[3]+=d;s[4]+=e;s[5]+=f;s[6]+=g;s[7]+=h;}
+#undef T
+}
+static uint32_t lire(const uint8_t *p){return (uint32_t)p[0]<<24|(uint32_t)p[1]<<16|(uint32_t)p[2]<<8|p[3];}
+#ifdef _WIN32
+__declspec(dllexport)
+#endif
+int chercher_c(const uint8_t *base,uint32_t debut,uint32_t n,const uint8_t *cible,uint32_t *trouves){
+  uint32_t milieu[8],m[16],a[16]={0},b[16]={0},s[8],d[8],k,x;int i,nb=0;
+  memcpy(milieu,H0,32);
+  for(i=0;i<16;i++)m[i]=lire(base+4*i);
+  tour(milieu,m);
+  for(i=0;i<3;i++)a[i]=lire(base+64+4*i);
+  a[4]=0x80000000;a[15]=640;b[8]=0x80000000;b[15]=256;
+  for(k=0;k<n&&nb<5;k++){
+    x=debut+k;
+    a[3]=x<<24|(x&0xff00)<<8|(x>>8&0xff00)|x>>24;
+    memcpy(s,milieu,32);tour(s,a);
+    memcpy(b,s,32);memcpy(d,H0,32);tour(d,b);
+    for(i=31;i>=0;i--){
+      uint8_t o=(uint8_t)(d[i/4]>>(24-8*(i%4)));
+      if(o!=cible[i]){if(o<cible[i])trouves[nb++]=x;break;}
+    }
+    if(i<0)trouves[nb++]=x;
+  }
+  return nb;
+}
+"""
+
+MOTEUR = []  # rempli une fois par processus
+
+
+def moteur():
+    """Renvoie la fonction C, ou None : le calcul reste alors en Python."""
+    if MOTEUR:
+        return MOTEUR[0]
+    fonction = None
+    try:
+        dossier = os.path.join(os.path.expanduser("~"), ".cyphermine_c")
+        lib = os.path.join(dossier, "moteur_" + hashlib.sha256(SOURCE_C.encode()).hexdigest()[:12] + ".so")
+        if not os.path.exists(lib):
+            # sur Mac, lancer cc sans les outils Apple ouvrirait une fenetre d'installation
+            if sys.platform == "darwin" and subprocess.run(["xcode-select", "-p"], capture_output=True).returncode:
+                raise OSError("pas de compilateur")
+            cc = shutil.which("clang") or shutil.which("gcc") or shutil.which("cc")
+            if not cc:
+                raise OSError("pas de compilateur")
+            os.makedirs(dossier, exist_ok=True)
+            with open(lib + ".c", "w") as f:
+                f.write(SOURCE_C)
+            options = [cc, "-O3", "-shared", "-fPIC", lib + ".c", "-o", lib + ".tmp"]
+            subprocess.run(options, check=True, capture_output=True, timeout=120)
+            os.replace(lib + ".tmp", lib)
+        f = ctypes.CDLL(lib).chercher_c
+        f.argtypes = [ctypes.c_char_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_char_p,
+                      ctypes.POINTER(ctypes.c_uint32)]
+        # controle : le C doit retrouver le meme resultat que hashlib
+        essai = bytes(range(76))
+        cible = hashlib.sha256(hashlib.sha256(essai + struct.pack("<I", 1234567)).digest()).digest()
+        sortie = (ctypes.c_uint32 * 5)()
+        if f(essai, 1234567, 1, cible, sortie) == 1 and sortie[0] == 1234567:
+            fonction = f
+    except (OSError, AttributeError, subprocess.SubprocessError):
+        pass
+    MOTEUR.append(fonction)
+    return fonction
+
+
 def chercher(args):
+    base, debut, cible = args
+    f = moteur()
+    if f:
+        sortie = (ctypes.c_uint32 * 5)()
+        nb = f(base, debut, max(0, min(LOT, 2**32 - debut)), min(cible, 2**256 - 1).to_bytes(32, "little"), sortie)
+        return list(sortie[:nb])
+    return chercher_python(args)
+
+
+def chercher_python(args):
     base, debut, cible = args
     trouves = []
     for nonce in range(debut, min(debut + LOT, 2**32)):
@@ -196,6 +298,9 @@ def session(adresse):
         pool = Pool("solo.ckpool.org" if not HOTE else HOTE, PORT, adresse)
         while not arret.is_set() and not (pool.travail and pool.extranonce1 is not None):
             pool.lire(1)
+        rapide = moteur() is not None
+        print("Moteur rapide (C) actif." if rapide else "Moteur Python (lent) : installez clang pour accelerer.")
+        lot = LOT
         compteur = 0
         with mp.Pool(MAX_COEURS) as procs:
             while not arret.is_set():
