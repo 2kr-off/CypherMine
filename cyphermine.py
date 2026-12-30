@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 import multiprocessing as mp
+import glob
 import os
 import platform
 import subprocess
@@ -93,6 +94,8 @@ class Pool:
         elif m.get("id") == 2:
             if not m.get("result"):
                 sys.exit(f"Adresse refusée : {m.get('error')}")
+        elif m.get("id") == 5 and etat.get("bloc"):
+            noter_bloc({**etat["bloc"], "statut": "accepte" if m.get("result") else "refuse"})
         elif m.get("id") == 4:
             parts["acceptees" if m.get("result") else "refusees"] += 1
             print("\nPart acceptée !" if m.get("result") else f"\nPart refusée : {m.get('error')}")
@@ -102,6 +105,7 @@ class Pool:
 journal = queue.Queue()
 arret = threading.Event()
 pause = threading.Event()
+surchauffe = threading.Event()  # pilotee par la surveillance de temperature
 MAX_COEURS = max(1, mp.cpu_count() - 1)
 reglage = {"puissance": 50}  # pourcentage du maximum
 
@@ -155,6 +159,28 @@ def print(*textes, **_):
     journal.put(" ".join(str(t) for t in textes))
 
 
+FICHIER_BLOC = os.path.join(os.path.expanduser("~"), ".cyphermine-bloc")
+
+
+def noter_bloc(bloc):
+    """Garde l'alerte meme si l'application est relancee."""
+    etat["bloc"] = bloc
+    try:
+        with open(FICHIER_BLOC, "w") as f:
+            json.dump(bloc, f)
+    except OSError:
+        pass
+
+
+def lire_bloc():
+    try:
+        with open(FICHIER_BLOC) as f:
+            bloc = json.load(f)
+        return bloc if {"hash", "adresse", "statut"} <= set(bloc) else None
+    except (OSError, ValueError, TypeError):
+        return None
+
+
 def miner(adresse):
     pool = None
     try:
@@ -170,7 +196,7 @@ def miner(adresse):
                 base = construire_entete(travail, pool.extranonce1, en2)
                 debut = 0
                 while debut < 2**32 and not arret.is_set() and pool.travail is travail:
-                    if pause.is_set():
+                    if pause.is_set() or surchauffe.is_set():
                         pool.lire(0.5)
                         continue
                     coeurs = MAX_COEURS
@@ -179,7 +205,14 @@ def miner(adresse):
                     taches = [(base, debut + i * LOT, cible) for i in range(coeurs)]
                     for trouves in procs.map(chercher, taches):
                         for nonce in trouves:
-                            pool.envoyer(4, "mining.submit",
+                            empreinte = dsha256(base + struct.pack("<I", nonce))
+                            ident = 4
+                            n = int(travail[6], 16)  # cible du reseau
+                            if int.from_bytes(empreinte, "little") <= (n & 0xFFFFFF) * 256 ** ((n >> 24) - 3):
+                                ident = 5
+                                noter_bloc({"hash": empreinte[::-1].hex(), "adresse": adresse, "statut": "envoye"})
+                                print("BLOC TROUVE :", empreinte[::-1].hex())
+                            pool.envoyer(ident, "mining.submit",
                                          [adresse, travail[0], en2, travail[7], f"{nonce:08x}"])
                     debut += LOT * coeurs
                     calcul = time.time() - t0
@@ -222,7 +255,7 @@ def sauver_adresse(adresse):
 
 
 # --- Telecommande (reseau local, ouverte au clic sur Demarrer) ---
-etat = {**detecter(), "accepte": False, "estime": 0.0, "par_minute": 0.0, "actif": False, "pause": False, "puissance": 50,
+etat = {**detecter(), "temp": "Mesure de la temperature...", "bloc": None, "accepte": False, "estime": 0.0, "par_minute": 0.0, "actif": False, "pause": False, "puissance": 50,
         "duree": 0, "reste": 0, "acceptees": 0, "refusees": 0, "vitesse": "0.00 MH/s", "adresse": "", "journal": []}
 commandes = queue.Queue()
 FICHIER_CODE = os.path.join(os.path.expanduser("~"), ".cyphermine-code")
@@ -247,6 +280,7 @@ def code_acces():
 
 
 CODE_ACCES = code_acces()
+etat["bloc"] = lire_bloc()
 MAX_ECHECS = 10
 echecs = [0]
 verrou = threading.Lock()
@@ -275,7 +309,10 @@ svg:not(#g) path{stroke-dasharray:1;animation:trace 1.6s both}svg circle{fill:#3
 <h1>CypherMine</h1>
 <div id=porte><p>Tapez le code a 6 chiffres affiche sur le PC.</p>
 <input id=c inputmode=numeric autocomplete=off maxlength=6 placeholder="------" aria-label="Code a 6 chiffres"><p id=m role=status></p></div>
-<div id=panneau hidden><div id=v>--</div>
+<div id=panneau hidden><div id=bt role=alert hidden style="border:3px solid #f7931a;border-radius:14px;padding:12px;margin-bottom:12px">
+<h2 style="color:#f7931a">Bloc trouve !</h2><p id=bs></p><a id=bl target=_blank rel=noopener>Verifier le bloc</a><a id=ba target=_blank rel=noopener>Verifier le paiement</a>
+<p><small>La recompense n'est depensable qu'apres 100 confirmations (environ 17 heures). Ne payez jamais de frais pour la recevoir.</small></p><button onclick=vu()>J'ai verifie, masquer</button></div>
+<div id=v>--</div>
 <svg id=g viewBox="0 0 100 30" preserveAspectRatio=none style="width:100%;height:60px" aria-hidden=true><polyline id=l fill=none stroke="#35ff7a" vector-effect=non-scaling-stroke /></svg>
 <div class=r><button id=b1 onclick="ordre('/demarrer')">Demarrer</button><button onclick="ordre('/pause')">Pause</button></div>
 <div class=r><button onclick="ordre('/arreter')">Arreter</button><button onclick="ordre('/redemarrer')">Redemarrer</button></div>
@@ -285,16 +322,23 @@ svg:not(#g) path{stroke-dasharray:1;animation:trace 1.6s both}svg circle{fill:#3
 <input type=range id=b min=10 max=100 step=10 aria-label="Puissance de minage" oninput="glisse=true;$('p').textContent=this.value+' %'" onchange="choisir(+this.value)">
 <div id=z style="height:8px;border-radius:4px"></div><p id=k></p><p id=o></p>
 <div id=al role=alertdialog aria-label="Alerte puissance" hidden style="border:2px solid #ff5b5b;border-radius:12px;padding:12px">
-<h3 style="color:#ff5b5b">Alerte : limite depassee</h3><p>Vous etes prevenu : au-dela de la limite, l'ordinateur peut surchauffer, ralentir, faire beaucoup de bruit, s'eteindre ou s'user plus vite. La temperature n'est pas surveillee.</p>
+<h3 style="color:#ff5b5b">Alerte : limite depassee</h3><p>Vous etes prevenu : au-dela de la limite, l'ordinateur peut surchauffer, ralentir, faire beaucoup de bruit, s'eteindre ou s'user plus vite. La temperature n'est pas mesurable sur tous les appareils.</p>
 <label style="display:flex;gap:10px;align-items:center;text-align:left"><input type=checkbox id=ok style="width:24px;height:24px;flex:none" onchange="$('su').disabled=!this.checked">Je comprends le risque et je valide mon choix.</label>
 <button id=su disabled onclick=valide()>Suivant</button><button onclick=annule()>Annuler</button></div>
 <h3>Arret automatique</h3><div class=r><button onclick="ordre('/min30')">30 min</button><button onclick="ordre('/min60')">1 h</button><button onclick="ordre('/min120')">2 h</button><button onclick="ordre('/min0')">Aucun</button></div>
-<p id=r></p><h3>Statistiques</h3><p id=t>--</p>
+<p id=r></p><h3>Temperature</h3><p id=te role=status>--</p><h3>Statistiques</h3><p id=t>--</p>
 <h3>Versement sur mon compte</h3><p>Rien a transferer a la main : le compteur est une estimation, pas de l'argent. Si ce PC trouve un bloc, le pool verse la recompense directement a votre adresse :</p><p id=ad style="overflow-wrap:anywhere">--</p>
 <h3>Solde de l'adresse</h3><p id=s>--</p><button onclick=solde()>Actualiser le solde</button>
 <h3>Envoyer des bitcoins</h3><input id=d placeholder="Adresse du destinataire"><a href=# onclick="this.href='bitcoin:'+encodeURIComponent(d.value.trim())">Ouvrir mon portefeuille</a>
 <pre id=j></pre></div><script>
 const $=i=>document.getElementById(i),c=$('c'),d=$('d');let code='',adresse='',points=[],base=0,taux=0,recu=0,glisse=false,limite=100,accepte=false,voulu=0;
+let bloc=null;
+function vuDeja(){try{return localStorage.getItem('bloc-vu')}catch(x){return null}}
+function alerte(b){const neuf=b&&b.hash!==(bloc&&bloc.hash);bloc=b;if(!b||vuDeja()===b.hash+b.statut){$('bt').hidden=true;return}
+$('bt').hidden=false;$('bs').textContent={accepte:'Le pool a accepte le bloc.',refuse:'Le pool a refuse le bloc : aucun paiement attendu.',envoye:'Bloc envoye au pool, reponse en attente.'}[b.statut]||'';
+$('bl').href='https://mempool.space/block/'+encodeURIComponent(b.hash);$('ba').href='https://mempool.space/address/'+encodeURIComponent(b.adresse);
+if(neuf&&navigator.vibrate)navigator.vibrate([300,100,300])}
+function vu(){try{localStorage.setItem('bloc-vu',bloc.hash+bloc.statut)}catch(x){}$('bt').hidden=true}
 function choisir(v){if(v>limite&&!accepte){voulu=v;glisse=true;$('al').hidden=false;$('al').scrollIntoView({block:'center'})}else{$('al').hidden=true;glisse=false;ordre('/p'+v)}}
 function annule(){$('al').hidden=true;$('ok').checked=false;$('su').disabled=true;glisse=false}
 async function valide(){if(!$('ok').checked)return;const v=voulu;await ordre('/accepter');await new Promise(r=>setTimeout(r,400));await ordre('/p'+v);accepte=true;annule()}
@@ -302,7 +346,7 @@ setInterval(()=>{if(code)$('n').textContent=(base+taux*Math.min(2,(Date.now()-re
 function lire(){try{return localStorage.getItem('code')||''}catch(e){return ''}}
 function garder(v){try{localStorage.setItem('code',v)}catch(e){}}
 function sortir(texte){code='';garder('');c.value='';c.disabled=false;$('porte').hidden=false;$('panneau').hidden=true;$('m').textContent=texte}
-function afficher(e){adresse=e.adresse;$('ad').textContent=adresse;$('v').textContent=!e.actif?'Arrete':e.pause?'En pause':e.vitesse;
+function afficher(e){adresse=e.adresse;$('te').textContent=e.temp;alerte(e.bloc);$('ad').textContent=adresse;$('v').textContent=!e.actif?'Arrete':e.pause?'En pause':e.vitesse;
 const c2=e.conseil,li=e.limite;limite=li;accepte=e.accepte;
 $('z').style.width=100+'%';$('z').style.background='linear-gradient(90deg,#35ff7a '+((c2-10)/90*100)+'%,#f7931a 0 '+((li-10)/90*100)+'%,#ff5b5b 0)';
 $('k').textContent='Conseil : '+c2+' %. Limite : '+li+' %.'+(e.puissance>c2?' Attention : surveillez la chaleur et le bruit.':'');
@@ -332,6 +376,63 @@ if(lire())valider(lire())</script>"""
 
 ORDRES = ("valider", "demarrer", "pause", "arreter", "redemarrer", "accepter", *(f"p{v}" for v in range(10, 101, 10)),
           "min0", "min30", "min60", "min120")
+
+
+TEMP_MAX = 85
+TEMP_REPRISE = 65
+REPOS_MIN = 120  # secondes de repos au minimum
+SANS_MESURE = "Temperature non mesurable sur cet ordinateur : surveillez-la vous-meme."
+
+
+def lire_temperature():
+    """Renvoie (degres ou None, processeur bride par la chaleur)."""
+    try:
+        if sys.platform == "darwin":  # macOS ne donne pas les degres sans droits administrateur
+            sortie = subprocess.check_output(["pmset", "-g", "therm"], text=True, timeout=10)
+            limite = re.search(r"CPU_Speed_Limit\s*=\s*(\d+)", sortie)
+            return None, bool(limite) and int(limite[1]) < 100
+        if sys.platform == "win32":
+            commande = ("(Get-CimInstance Win32_PerfFormattedData_Counters_ThermalZoneInformation"
+                        " | Measure-Object HighPrecisionTemperature -Maximum).Maximum")
+            sortie = subprocess.check_output(["powershell", "-NoProfile", "-Command", commande], text=True,
+                                             timeout=10, creationflags=subprocess.CREATE_NO_WINDOW)
+            mesures = [float(sortie.strip().replace(",", ".")) / 10 - 273.15]
+        else:
+            mesures = []
+            for zone in glob.glob("/sys/class/thermal/thermal_zone*/temp"):
+                with open(zone) as f:
+                    mesures.append(int(f.read()) / 1000)
+        mesures = [v for v in mesures if 1 < v < 130]
+        return (max(mesures) if mesures else None), False
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None, False
+
+
+def surveiller():
+    """Releve toutes les 10 s : arrete le calcul si c'est chaud, le relance une fois refroidi."""
+    depuis, par_bride = 0, False
+    while True:
+        valeur, bride = lire_temperature()
+        chaud = bride or (valeur is not None and valeur >= TEMP_MAX)
+        if chaud:
+            if not surchauffe.is_set():
+                surchauffe.set()
+                depuis, par_bride = time.time(), bride
+                journal.put("Arret automatique : temperature trop elevee.")
+        elif surchauffe.is_set() and time.time() - depuis >= REPOS_MIN:
+            refroidi = valeur <= TEMP_REPRISE if valeur is not None else par_bride
+            if refroidi:
+                surchauffe.clear()
+                journal.put("Temperature redescendue : reprise possible.")
+        if surchauffe.is_set():
+            texte = "Arret pour refroidir. Relance automatique apres refroidissement"
+            texte += "." if valeur is None else f" : {valeur:.0f} C, objectif {TEMP_REPRISE} C."
+        elif valeur is not None:
+            texte = f"Temperature : {valeur:.0f} C (arret a {TEMP_MAX} C, relance a {TEMP_REPRISE} C)"
+        else:
+            texte = SANS_MESURE
+        etat["temp"] = texte
+        time.sleep(10)
 
 
 class Telecommande(BaseHTTPRequestHandler):
@@ -713,7 +814,7 @@ def application():
                 minutes = int(ordre[3:])
                 suivi["fin"] = time.time() + minutes * 60 if minutes else 0
         maintenant = time.time()
-        if en_minage() and not pause.is_set():
+        if en_minage() and not (pause.is_set() or surchauffe.is_set()):
             ecoule = maintenant - suivi["instant"]
             suivi["duree"] += ecoule
             mh_s = float(etat["vitesse"].split()[0])
@@ -741,7 +842,7 @@ def application():
                 sortie.see("end")
                 etat["journal"] = (etat["journal"] + [m])[-6:]
         etat["actif"] = en_minage()
-        etat.update(pause=pause.is_set(), puissance=reglage["puissance"], duree=int(suivi["duree"]),
+        etat.update(pause=pause.is_set() or surchauffe.is_set(), puissance=reglage["puissance"], duree=int(suivi["duree"]),
                     reste=max(0, int(suivi["fin"] - time.time())) if suivi["fin"] else 0, **parts)
         bouton.config(text="ARRETER" if etat["actif"] else "DEMARRER")
         f.after(100, actualiser)
@@ -756,6 +857,7 @@ def application():
         f.destroy()
 
     f.protocol("WM_DELETE_WINDOW", fermer)
+    threading.Thread(target=surveiller, daemon=True).start()
     actualiser()
     f.mainloop()
 
