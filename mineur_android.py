@@ -363,6 +363,119 @@ $('s').textContent=((t.funded_txo_sum-t.spent_txo_sum)/1e8).toFixed(8)+' BTC (co
 if(lire())valider(lire())</script>"""
 
 
+# --- Salle des machines en 3D ---
+PAGE += r"""
+<style>
+#salle{position:fixed;inset:0;z-index:20;background:#05060d;overflow:hidden;perspective:900px;text-align:center;--n:#7c5cff}
+#salle[hidden]{display:none}
+#monde,#monde *{transform-style:preserve-3d;box-sizing:border-box}
+#cam{position:absolute;left:50%;top:48%;width:0;height:0;transform-style:preserve-3d}
+#monde{position:absolute;transition:transform 1s cubic-bezier(.6,0,.2,1)}
+.mur{position:absolute;background:#121427;border:3px solid var(--n)}
+.fan{position:absolute;width:110px;height:110px;border-radius:50%;border:6px solid var(--n);box-shadow:0 0 30px var(--n);background:#080914}
+.fan::after{content:"";position:absolute;inset:6px;border-radius:50%;background:repeating-conic-gradient(var(--n) 0 25deg,transparent 0 72deg);animation:helice var(--v,2s) linear infinite;animation-play-state:var(--jeu,paused)}
+@keyframes helice{to{transform:rotate(360deg)}}
+#tele{position:absolute;left:-340px;top:-460px;width:680px;height:440px;background:#000;border:12px solid #222639;box-shadow:0 0 70px var(--n);transform:translateZ(-495px);color:#fff;padding:12px;font:30px/1.3 system-ui;overflow:hidden}
+#tele b{display:block;font-size:84px;line-height:1.1;color:#35ff7a}
+#tele svg{display:block;width:100%;height:80px;margin:12px 0;fill:none;stroke:#35ff7a;stroke-width:5}
+.meuble,.meuble *{position:absolute;cursor:pointer}
+.pivot{transition:transform 1s .5s}
+.ouvert .gauche{transform:rotateY(-115deg)}.ouvert .droite{transform:rotateY(115deg)}.ouvert .couvercle{transform:rotateX(105deg)}
+.nom[hidden]{display:none}
+.nom{width:200px;margin-left:-100px;padding:4px;border-radius:20px;background:#000c;border:2px solid var(--n);color:#fff;font:700 26px system-ui}
+.barre{position:absolute;top:12px;z-index:2;width:auto!important;padding:10px 16px!important;background:#000c!important;color:#fff!important;border:1px solid var(--n)!important}
+#menu{position:absolute;left:8px;right:8px;bottom:8px;z-index:2;max-width:440px;max-height:45%;overflow:auto;margin:auto;background:#0b0d1cee;border:2px solid var(--n);border-radius:16px;padding:12px;overflow-wrap:anywhere}
+#eclair{position:absolute;inset:0;background:#cfe8ff;opacity:0;pointer-events:none;z-index:1}
+#eclair.go{animation:flash .5s}
+@keyframes flash{20%{opacity:.8}}
+@media (prefers-reduced-motion:reduce){#monde,.meuble button{transition:none}.fan::after,#eclair.go{animation:none}}
+</style>
+<button id=entrer hidden>Entrer dans la salle des machines</button>
+<div id=salle hidden><div id=cam><div id=monde></div></div>
+<button class=barre id=retour style="left:12px" aria-label="Revenir face a la tele" hidden>&#8592;</button>
+<button class=barre id=sortie style="right:12px">Commandes classiques</button>
+<div id=menu hidden></div><div id=eclair></div></div>
+<script>
+(()=>{
+const M=$('monde'),S=$('salle'),menu=$('menu');let e=null,ouvert=null,avant=false,parts=null;
+function el(parent,cls,css,tag){const x=document.createElement(tag||'div');x.className=cls;x.style.cssText=css;parent.append(x);return x}
+function mur(w,h,t){return el(M,'mur','width:'+w+'px;height:'+h+'px;left:'+(-w/2)+'px;top:'+(-h/2)+'px;transform:'+t)}
+const haut='translateY(-380px) ';
+const fond=mur(720,1400,haut+'translateZ(-500px)'),g=mur(1100,1400,haut+'translateX(-360px) translateZ(50px) rotateY(90deg)'),dr=mur(1100,1400,haut+'translateX(360px) translateZ(50px) rotateY(-90deg)');
+mur(720,1100,'translateY(320px) translateZ(50px) rotateX(90deg)').style.background='repeating-linear-gradient(90deg,#2b2030 0 78px,#17121d 78px 82px)';
+for(const [m,x] of [[g,1030],[dr,70]])el(m,'fan','left:'+(x-55)+'px;top:700px');
+const tele=el(M,'','');tele.id='tele';
+const BOIS='repeating-linear-gradient(90deg,#8a5630 0 11px,#9a6438 11px 19px,#744522 19px 25px)',CHENE='repeating-linear-gradient(90deg,#b98a55 0 14px,#c99a63 14px 23px,#a87945 23px 30px)',ACIER='linear-gradient(105deg,#8f99a6,#eef2f6 45%,#9aa4b1)',NOIR='#171922',OR='linear-gradient(90deg,#a97b1f,#ffe08a,#a97b1f)';
+function groupe(p,x,y,z,c){return el(p,c||'','transform:translate3d('+x+'px,'+y+'px,'+z+'px)')}
+function boite(p,x,y,z,w,h,d,c){const b=groupe(p,x,y,z);
+for(const [W,H,t,o] of [[w,h,'translateZ('+d/2+'px)',0],[w,h,'rotateY(180deg) translateZ('+d/2+'px)',.45],[d,h,'rotateY(90deg) translateZ('+w/2+'px)',.3],[d,h,'rotateY(-90deg) translateZ('+w/2+'px)',.18],[w,d,'rotateX(90deg) translateZ('+h/2+'px)',-.15],[w,d,'rotateX(-90deg) translateZ('+h/2+'px)',.55]]){
+const k=o<0?'rgba(255,255,255,'+-o+')':'rgba(0,0,0,'+o+')';
+el(b,'','width:'+W+'px;height:'+H+'px;left:'+-W/2+'px;top:'+-H/2+'px;transform:'+t+';background:linear-gradient('+k+','+k+'),'+c)}return b}
+function caisson(m,w,h,d,pied,c,fond){const y=-pied-h/2;boite(m,0,y,-d/2+4,w,h,8,fond||c);for(const x of [-w/2+5,w/2-5])boite(m,x,y,0,10,h,d,c);boite(m,0,-pied-h+5,0,w,10,d,c);boite(m,0,-pied-5,0,w,10,d,c)}
+function porte(m,x,y,z,w,h,sens,c,poignee){const v=el(groupe(m,x,y,z),'pivot '+(sens>0?'gauche':'droite'),'');boite(v,sens*w/2,0,0,w,h,9,c);boite(v,sens*w/2,0,6,w-24,h-30,3,c);boite(v,sens*(w-13),0,13,7,46,9,poignee)}
+const SITE_OFFICIEL='https://2kr-off.github.io/CypherMine/'; // adresse complete du site officiel, commencant par https://
+function ventilo(p,x,y,z,t){el(groupe(p,x,y,z),'fan','width:'+t+'px;height:'+t+'px;left:'+-t/2+'px;top:'+-t/2+'px;border-width:4px')}
+function texte(p,x,y,z,w,h,css){return el(p,'','width:'+w+'px;height:'+h+'px;left:'+-w/2+'px;top:'+-h/2+'px;transform:translate3d('+x+'px,'+y+'px,'+z+'px);text-align:center;font:700 16px system-ui;color:#fff;'+css)}
+const FABRIQUE={
+armoire(m){for(const x of [-100,100])for(const z of [-45,45])boite(m,x,-180,z,10,360,10,ACIER);
+for(let r=0;r<4;r++){const y=-58-r*86;boite(m,0,y+36,0,210,8,104,NOIR);boite(m,0,y,0,180,62,88,ACIER);for(const x of [-52,8]){boite(m,x,y,46,56,56,4,NOIR);ventilo(m,x,y,50,50)}for(let i=0;i<3;i++)boite(m,62,y-16+i*16,46,22,6,3,i?'#35ff7a':'#f7931a')}},
+frigo(m){boite(m,0,-12,0,160,24,100,NOIR);boite(m,0,-125,0,140,200,80,ACIER);for(const y of [-175,-75]){boite(m,0,y,41,100,94,3,NOIR);ventilo(m,0,y,45,88)}
+for(const x of [-52,52]){boite(m,x,-260,0,16,70,16,'#22d3ff');boite(m,x/2,-296,0,68,16,16,'#22d3ff')}boite(m,0,-250,0,40,50,40,'rgba(34,211,255,.6)')},
+etagere(m){boite(m,0,-165,0,170,330,80,NOIR);for(let r=0;r<9;r++){const y=-30-r*34;boite(m,0,y,42,150,28,5,'#2b303d');for(let i=0;i<5;i++)boite(m,-58+i*13,y,46,6,6,3,(i+r)%3?'#35ff7a':'#22d3ff');boite(m,44,y,46,46,5,3,'#596070')}},
+bureau(m){boite(m,0,-118,0,280,14,130,CHENE);for(const x of [-128,128])for(const z of [-52,52])boite(m,x,-55,z,13,112,13,NOIR);
+boite(m,-20,-129,-30,70,8,44,NOIR);boite(m,-20,-150,-38,16,40,12,NOIR);boite(m,-20,-232,-38,212,132,10,NOIR);
+const e=texte(m,-20,-232,-31,196,116,'padding:14px 6px;background:#04130a;border:2px solid #35ff7a');
+el(e,'','position:static;font-size:24px;color:#35ff7a').textContent='CYPHERMINE';el(e,'','position:static;margin-top:8px').textContent='Site officiel';
+el(e,'','position:static;font-size:13px;overflow-wrap:anywhere').textContent=SITE_OFFICIEL.replace('https://','');
+boite(m,-30,-130,30,120,7,40,'repeating-linear-gradient(90deg,#222 0 8px,#35ff7a 8px 10px)');boite(m,56,-133,34,18,12,28,NOIR);
+boite(m,114,-165,-18,42,82,80,NOIR);boite(m,114,-165,24,6,62,2,'#35ff7a');ventilo(m,114,-180,27,30)},
+coffre(m){boite(m,0,-62,0,140,116,100,'linear-gradient(120deg,#3a414d,#646d7c,#353b46)');for(const x of [-55,55])boite(m,x,-4,0,22,8,90,NOIR);
+texte(m,0,-62,52,86,86,'border-radius:50%;background:#f7931a;font-size:58px;line-height:82px;border:3px solid #ffe08a').textContent='₿'}};
+const MEUBLES={
+frigo:['Froid',-305,-464,0,160,310,100,.6],
+etagere:['Serveur',-154,-468,0,170,330,80,.65],
+bureau:['Poste CypherMine',0,-450,0,280,300,140,.7],
+coffre:['Coffre BTC',151,-458,0,140,125,100,.75],
+armoire:['Mineurs',298,-468,0,230,360,110,.5]};
+for(const [id,[nom,x,z,r,w,h,,t]] of Object.entries(MEUBLES)){
+const m=el(M,'meuble','transform:translate3d('+x+'px,320px,'+z+'px) rotateY('+r+'deg) scale3d('+t+','+t+','+t+')');FABRIQUE[id](m);
+el(m,'nom','transform:translate3d(0,'+(-h-45)+'px,20px) rotateY('+-r+'deg)').textContent=nom;if(id==='bureau')m.lastChild.hidden=true;
+m.setAttribute('role','button');m.setAttribute('aria-label',nom);m.tabIndex=0;m.onclick=()=>aller(id,x,320-h*t/2,z,r);m.onkeydown=k=>{if(k.key==='Enter')m.click()};MEUBLES[id].push(m)}
+function camera(t){M.style.transform=t}
+function aller(id,x,y,z,r){retour();ouvert=id;MEUBLES[id][8].classList.add('ouvert');camera('translateZ(420px) translateY(-60px) rotateY('+(-r)+'deg) translate3d('+(-x)+'px,'+(-y)+'px,'+(-z)+'px)');$('retour').hidden=false;dessiner()}
+function retour(){if(ouvert)MEUBLES[ouvert][8].classList.remove('ouvert');ouvert=null;menu.hidden=true;$('retour').hidden=true;camera('none')}
+function ligne(t){el(menu,'','margin:6px 0').textContent=t}
+function bouton(t,f){const b=el(menu,'','','button');b.textContent=t;b.onclick=f}
+function puissance(d){let v=Math.max(10,Math.min(100,e.puissance+d));if(v>e.limite&&!e.accepte){v=e.limite;dessiner('Limite atteinte. Pour la depasser, validez l alerte dans les commandes classiques.');}ordre('/p'+v)}
+let note='',histo=[];
+function dessiner(n){if(n)note=n;if(!ouvert||!e)return;menu.hidden=false;menu.textContent='';
+if(ouvert==='armoire'){ligne('Puissance : '+e.puissance+' % (conseil '+e.conseil+' %)');bouton('Moins vite',()=>puissance(-10));bouton('Plus vite',()=>puissance(10));if(note)ligne(note)}
+if(ouvert==='bureau'){bouton('Demarrer',()=>ordre('/demarrer'));bouton('Pause',()=>ordre('/pause'));bouton('Arreter',()=>ordre('/arreter'));if(SITE_OFFICIEL)bouton('Ouvrir le site officiel',()=>open(SITE_OFFICIEL,'_blank','noopener'));else ligne('Site officiel : lien a ajouter')}
+if(ouvert==='frigo'){ligne('Temperature : '+e.temp)}
+if(ouvert==='etagere'){ligne('Vitesse : '+e.vitesse);ligne('Parts acceptees '+e.acceptees+', refusees '+e.refusees);ligne('Duree : '+Math.floor(e.duree/60)+' min');e.journal.slice(-3).forEach(ligne)}
+if(ouvert==='coffre'){ligne('Adresse de versement : '+(e.adresse||'--'));ligne(e.bloc?'Un bloc a ete envoye au pool : verifiez dans les commandes classiques.':'Coffre vide : aucun bloc trouve.')}}
+$('retour').onclick=()=>{note='';retour()};
+$('sortie').onclick=()=>{S.hidden=true;$('entrer').hidden=false};
+$('entrer').onclick=()=>{S.hidden=false;taille();retour()};
+function taille(){$('cam').style.transform='scale('+Math.min(innerWidth/505,innerHeight/760)+')'}
+addEventListener('resize',taille);
+function maj(x){const avantMenu=e&&JSON.stringify([e.puissance,e.temp,e.vitesse,e.acceptees,e.refusees,e.journal,e.bloc]);e=x;$('entrer').hidden=!S.hidden;
+if(x.actif&&!avant){S.hidden=false;$('entrer').hidden=true;taille()}avant=x.actif;
+const tourne=x.actif&&!x.pause;S.style.setProperty('--jeu',tourne?'running':'paused');S.style.setProperty('--v',(1.8-x.puissance/62)+'s');
+const t=parseFloat((String(x.temp).match(/\d+([.,]\d+)?/)||[0])[0]);S.style.setProperty('--n',t>=75?'#ff4d4d':t>=60?'#ff9f1a':'#7c5cff');
+tele.textContent='';ligneTele('MINAGE DE BITCOIN');el(tele,'','','b').textContent=x.bloc&&x.bloc.statut==='accepte'?'1 bloc':'0 BTC';ligneTele('réellement minés');
+histo=histo.concat(tourne?parseFloat(x.vitesse)||0:0).slice(-60);const haut2=Math.max(...histo,.01);
+const G='http://www.w3.org/2000/svg',svg=document.createElementNS(G,'svg'),l=document.createElementNS(G,'polyline');svg.setAttribute('viewBox','0 0 590 170');l.setAttribute('points',histo.map((v,i)=>i*590/Math.max(histo.length-1,1)+','+(165-v/haut2*155)).join(' '));svg.append(l);tele.append(svg);
+ligneTele((tourne?x.vitesse:'À l’arrêt')+' · '+x.puissance+' %');ligneTele('Parts acceptées : '+x.acceptees);ligneTele('Estimation : '+x.estime.toFixed(12)+' BTC');
+if(parts!==null&&x.acceptees>parts){const f=$('eclair');f.classList.remove('go');void f.offsetWidth;f.classList.add('go')}parts=x.acceptees;
+if(avantMenu!==JSON.stringify([x.puissance,x.temp,x.vitesse,x.acceptees,x.refusees,x.journal,x.bloc]))dessiner()}
+function ligneTele(t){el(tele,'','').textContent=t}
+const base=afficher;afficher=x=>{base(x);maj(x)};
+const fin=sortir;sortir=t=>{fin(t);S.hidden=true;$('entrer').hidden=true;avant=false};
+})();
+</script>
+"""
+
 ORDRES = ("valider", "demarrer", "pause", "arreter", "redemarrer", "accepter", *(f"p{v}" for v in range(10, 101, 10)),
           "min0", "min30", "min60", "min120")
 
