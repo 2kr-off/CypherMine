@@ -20,6 +20,7 @@ import time
 import queue
 import threading
 import secrets
+import string
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -98,14 +99,20 @@ def moteur():
             if sys.platform == "darwin" and subprocess.run(["xcode-select", "-p"], capture_output=True).returncode:
                 raise OSError("pas de compilateur")
             cc = shutil.which("clang") or shutil.which("gcc") or shutil.which("cc")
-            if not cc:
-                raise OSError("pas de compilateur")
+            commande = [cc] if cc else None
+            if not commande:
+                try:
+                    import ziglang  # compilateur installe par accelerer.bat
+                    commande = [sys.executable, "-m", "ziglang", "cc"]
+                except ImportError:
+                    raise OSError("pas de compilateur")
             os.makedirs(dossier, exist_ok=True)
             with open(lib + ".c", "w") as f:
                 f.write(SOURCE_C)
-            options = [cc, "-O3", "-shared", "-fPIC", lib + ".c", "-o", lib + ".tmp"]
-            subprocess.run(options, check=True, capture_output=True, timeout=120)
-            os.replace(lib + ".tmp", lib)
+            pic = [] if os.name == "nt" else ["-fPIC"]
+            options = commande + ["-O3", "-shared", *pic, lib + ".c", "-o", lib + ".tmp.so"]
+            subprocess.run(options, check=True, capture_output=True, timeout=600)
+            os.replace(lib + ".tmp.so", lib)
         f = ctypes.CDLL(lib).chercher_c
         f.argtypes = [ctypes.c_char_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_char_p,
                       ctypes.POINTER(ctypes.c_uint32)]
@@ -166,6 +173,7 @@ class Pool:
         self.taille_en2 = 4
         self.envoyer(1, "mining.subscribe", ["mineur-py/1.0"])
         self.envoyer(2, "mining.authorize", [adresse, "x"])
+        self.envoyer(3, "mining.suggest_difficulty", [1])
 
     def envoyer(self, ident, methode, params):
         msg = {"id": ident, "method": methode, "params": params}
@@ -325,7 +333,7 @@ def session(adresse):
                             if int.from_bytes(empreinte, "little") <= (n & 0xFFFFFF) * 256 ** ((n >> 24) - 3):
                                 ident = 5
                                 noter_bloc({"hash": empreinte[::-1].hex(), "adresse": adresse, "statut": "envoye"})
-                                print("BLOC TROUVE :", empreinte[::-1].hex())
+                                print("BTC TROUVE :", empreinte[::-1].hex())
                             pool.envoyer(ident, "mining.submit",
                                          [adresse, travail[0], en2, travail[7], f"{nonce:08x}"])
                     debut += LOT * coeurs
@@ -369,31 +377,53 @@ def sauver_adresse(adresse):
 
 
 # --- Telecommande (reseau local, ouverte au clic sur Demarrer) ---
-etat = {**detecter(), "temp": "Mesure de la temperature...", "bloc": None, "accepte": False, "estime": 0.0, "par_minute": 0.0, "actif": False, "pause": False, "puissance": 50,
+etat = {**detecter(), "temp": "Mesure de la temperature...", "bloc": None, "accepte": False, "temps": "--", "estime": 0.0, "par_minute": 0.0, "actif": False, "pause": False, "puissance": 50,
         "duree": 0, "reste": 0, "acceptees": 0, "refusees": 0, "vitesse": "0.00 MH/s", "adresse": "", "journal": []}
 commandes = queue.Queue()
-FICHIER_CODE = os.path.join(os.path.expanduser("~"), ".cyphermine-code")
+SYMBOLES = "!@$*-_=+?"
 
 
 def code_acces():
-    """Meme code d'un lancement a l'autre, pour que le telephone s'en souvienne."""
-    try:
-        with open(FICHIER_CODE, encoding="utf-8") as f:
-            code = f.read().strip()
-        if re.fullmatch(r"[0-9]{12}", code):
+    """16 caracteres tires au hasard a chaque lancement : minuscules, majuscules, chiffres, symboles."""
+    groupes = (string.ascii_lowercase, string.ascii_uppercase, string.digits, SYMBOLES)
+    while True:
+        code = "".join(secrets.choice("".join(groupes)) for _ in range(16))
+        if all(any(x in groupe for x in code) for groupe in groupes):
             return code
-    except (OSError, ValueError):
-        pass
-    code = f"{secrets.randbelow(10**12):012d}"
+
+
+def temps_pour_1_btc(par_minute):
+    """Duree moyenne theorique pour 1 BTC."""
+    if not par_minute:
+        return "--"
+    ans = 1 / par_minute / 525960
+    for seuil, unite in ((1e9, "milliards d'années"), (1e6, "millions d'années")):
+        if ans >= seuil:
+            return f"environ {ans / seuil:.1f} {unite}"
+    return f"environ {ans:.0f} ans" if ans >= 1 else f"environ {ans * 365.25:.1f} jours"
+
+
+def code_memorise():
+    """Garde le meme code d'un lancement a l'autre : le telephone reste associe au PC.
+    Pour changer de code, supprimez le fichier .cyphermine_code de votre dossier personnel."""
+    chemin = os.path.join(os.path.expanduser("~"), ".cyphermine_code")
     try:
-        with open(FICHIER_CODE, "w", encoding="utf-8") as f:
+        with open(chemin, encoding="utf-8") as f:
+            code = f.read().strip()
+        if len(code) == 16:
+            return code
+    except OSError:
+        pass
+    code = code_acces()
+    try:
+        with os.fdopen(os.open(chemin, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
             f.write(code)
     except OSError:
         pass
     return code
 
 
-CODE_ACCES = code_acces()
+CODE_ACCES = code_memorise()
 etat["bloc"] = lire_bloc()
 MAX_ECHECS = 10
 echecs = [0]
@@ -404,170 +434,51 @@ MANIFESTE = json.dumps({"name": "CypherMine", "short_name": "CypherMine", "start
                         "background_color": "#050806", "theme_color": "#050806",
                         "icons": [{"src": "/icone.png", "sizes": "180x180", "type": "image/png"}]})
 
-PAGE = """<!doctype html><html lang=fr><meta charset=utf-8>
+PAGE = r"""<!doctype html><html lang=fr><meta charset=utf-8>
 <meta name=viewport content="width=device-width,initial-scale=1">
-<meta name=apple-mobile-web-app-capable content=yes>
-<meta name=apple-mobile-web-app-title content=CypherMine><title>CypherMine Controleur</title>
-<link rel=apple-touch-icon href=/icone.png><link rel=manifest href=/app.webmanifest><meta name=theme-color content="#050806">
-<style>body{background:#050806;color:#f1f7f3;font:16px system-ui;padding:20px;max-width:460px;margin:auto;text-align:center}
-input,button,a{box-sizing:border-box;display:block;width:100%;padding:14px;margin:8px 0;border-radius:12px;font-size:16px;text-align:center;text-decoration:none}
-input{background:#0c120f;color:#fff;border:1px solid #1c2a22}button,a{background:#35ff7a;color:#02160a;border:0;font-weight:700}
-#c{font-size:34px;letter-spacing:.35em;font-weight:700}[hidden]{display:none!important}
-#b{padding:0;height:44px;accent-color:#35ff7a}#v{font-size:40px;color:#35ff7a}#n{font:700 22px monospace;color:#f7931a;margin:4px 0}.r{display:flex;gap:8px;align-items:center}.r>*{flex:1}pre{white-space:pre-wrap;color:#93a69b;overflow-wrap:anywhere;text-align:left}
-svg:not(#g){width:150px;fill:none;stroke:#35ff7a;stroke-linejoin:round;filter:drop-shadow(0 0 12px #35ff7a)}
-svg:not(#g) path{stroke-dasharray:1;animation:trace 1.6s both}svg circle{fill:#35ff7a;stroke:none;animation:point .4s 1.4s both}
-@keyframes trace{from{stroke-dashoffset:1}}@keyframes point{from{opacity:0}}</style>
-<svg viewBox="100 30 1054 1140" aria-hidden=true><path pathLength=1 stroke-width=60 d="M627 76 1095 342V842L625 1115 159 842V340Z"/>
-<path pathLength=1 stroke-width=52 d="M810 295H487L314 426V565"/><path pathLength=1 stroke-width=52 d="M314 640V738L478 864H810"/>
-<path pathLength=1 stroke-width=52 d="M952 415H532L435 494V671L530 750H952"/><circle cx=810 cy=300 r=48 /><circle cx=314 cy=566 r=48 /><circle cx=810 cy=861 r=48 /></svg>
+<meta name=apple-mobile-web-app-capable content=yes><title>CypherMine</title>
+<link rel=apple-touch-icon href=/icone.png><link rel=manifest href=/app.webmanifest>
+<style>body{background:#000;color:#fff;font:16px system-ui;max-width:420px;margin:auto;padding:20px;text-align:center}
+input,button,a{box-sizing:border-box;display:block;width:100%;padding:14px;margin:8px 0;border-radius:10px;font-size:16px}
+input{background:#111;color:#fff;border:1px solid #333;text-align:center}button,a{background:#35ff7a;color:#000;border:0;font-weight:700;text-decoration:none}
+[hidden]{display:none!important}input[type=range]{padding:0}.g{font:700 22px monospace;color:#35ff7a;overflow-wrap:anywhere}small{color:#999}</style>
 <h1>CypherMine</h1>
-<div id=porte><div style="font-size:84px" role=img aria-label="Cadenas verrouille">&#128274;</div><p>Collez ou tapez le code a 12 chiffres affiche sur le PC.</p>
-<input id=c inputmode=numeric autocomplete=off maxlength=20 placeholder="---- ---- ----" aria-label="Code a 12 chiffres"><p id=m role=status></p></div>
-<div id=panneau hidden><div id=bt role=alert hidden style="border:3px solid #f7931a;border-radius:14px;padding:12px;margin-bottom:12px">
-<h2 style="color:#f7931a">Bloc trouve !</h2><p id=bs></p><a id=bl target=_blank rel=noopener>Verifier le bloc</a><a id=ba target=_blank rel=noopener>Verifier le paiement</a>
-<p><small>La recompense n'est depensable qu'apres 100 confirmations (environ 17 heures). Ne payez jamais de frais pour la recevoir.</small></p><button onclick=vu()>J'ai verifie, masquer</button></div>
-<div id=v>--</div>
-<svg id=g viewBox="0 0 100 30" preserveAspectRatio=none style="width:100%;height:60px" aria-hidden=true><polyline id=l fill=none stroke="#35ff7a" vector-effect=non-scaling-stroke /></svg>
-<div class=r><button id=b1 onclick="ordre('/demarrer')">Demarrer</button><button onclick="ordre('/pause')">Pause</button></div>
-<div class=r><button onclick="ordre('/arreter')">Arreter</button><button onclick="ordre('/redemarrer')">Redemarrer</button></div>
-<h3>Compteur BTC (estimation theorique)</h3><p id=n>0.00000000000000000000</p><p id=q></p>
-<p><small>Moyenne statistique, pas un solde : rien n'est verse tant que ce PC ne trouve pas un bloc entier. Le vrai solde est plus bas.</small></p>
-<h3>Puissance : <span id=p>--</span></h3>
-<input type=range id=b min=10 max=100 step=10 aria-label="Puissance de minage" oninput="glisse=true;$('p').textContent=this.value+' %'" onchange="choisir(+this.value)">
-<div id=z style="height:8px;border-radius:4px"></div><p id=k></p><p id=o></p>
-<div id=al role=alertdialog aria-label="Alerte puissance" hidden style="border:2px solid #ff5b5b;border-radius:12px;padding:12px">
-<h3 style="color:#ff5b5b">Alerte : limite depassee</h3><p>Vous etes prevenu : au-dela de la limite, l'ordinateur peut surchauffer, ralentir, faire beaucoup de bruit, s'eteindre ou s'user plus vite. La temperature n'est pas mesurable sur tous les appareils.</p>
-<label style="display:flex;gap:10px;align-items:center;text-align:left"><input type=checkbox id=ok style="width:24px;height:24px;flex:none" onchange="$('su').disabled=!this.checked">Je comprends le risque et je valide mon choix.</label>
-<button id=su disabled onclick=valide()>Suivant</button><button onclick=annule()>Annuler</button></div>
-<h3>Arret automatique</h3><div class=r><button onclick="ordre('/min15')">15 min</button><button onclick="ordre('/min30')">30 min</button><button onclick="ordre('/min45')">45 min</button><button onclick="ordre('/min0')">Jamais</button></div>
-<p id=r></p><h3>Temperature</h3><p id=te role=status>--</p><h3>Statistiques</h3><p id=t>--</p>
-<h3>Versement sur mon compte</h3><p>Rien a transferer a la main : le compteur est une estimation, pas de l'argent. Si ce PC trouve un bloc, le pool verse la recompense directement a votre adresse :</p><p id=ad style="overflow-wrap:anywhere">--</p>
-<h3>Solde de l'adresse</h3><p id=s>--</p><button onclick=solde()>Actualiser le solde</button>
-<h3>Envoyer des bitcoins</h3><input id=d placeholder="Adresse du destinataire"><a href=# onclick="this.href='bitcoin:'+encodeURIComponent(d.value.trim())">Ouvrir mon portefeuille</a>
-<pre id=j></pre></div><script>
-const $=i=>document.getElementById(i),c=$('c'),d=$('d');let code='',adresse='',points=[],base=0,taux=0,recu=0,glisse=false,limite=100,accepte=false,voulu=0;
-let bloc=null;
-function vuDeja(){try{return localStorage.getItem('bloc-vu')}catch(x){return null}}
-function alerte(b){const neuf=b&&b.hash!==(bloc&&bloc.hash);bloc=b;if(!b||vuDeja()===b.hash+b.statut){$('bt').hidden=true;return}
-$('bt').hidden=false;$('bs').textContent={accepte:'Le pool a accepte le bloc.',refuse:'Le pool a refuse le bloc : aucun paiement attendu.',envoye:'Bloc envoye au pool, reponse en attente.'}[b.statut]||'';
-$('bl').href='https://mempool.space/block/'+encodeURIComponent(b.hash);$('ba').href='https://mempool.space/address/'+encodeURIComponent(b.adresse);
-if(neuf&&navigator.vibrate)navigator.vibrate([300,100,300])}
-function vu(){try{localStorage.setItem('bloc-vu',bloc.hash+bloc.statut)}catch(x){}$('bt').hidden=true}
-function choisir(v){if(v>limite&&!accepte){voulu=v;glisse=true;$('al').hidden=false;$('al').scrollIntoView({block:'center'})}else{$('al').hidden=true;glisse=false;ordre('/p'+v)}}
-function annule(){$('al').hidden=true;$('ok').checked=false;$('su').disabled=true;glisse=false}
-async function valide(){if(!$('ok').checked)return;const v=voulu;await ordre('/accepter');await new Promise(r=>setTimeout(r,400));await ordre('/p'+v);accepte=true;annule()}
-setInterval(()=>{if(code)$('n').textContent=(base+taux*Math.min(2,(Date.now()-recu)/1000)).toFixed(20)+' BTC'},100);
-function lire(){try{return localStorage.getItem('code')||''}catch(e){return ''}}
-function garder(v){try{localStorage.setItem('code',v)}catch(e){}}
-function sortir(texte){code='';garder('');c.value='';c.disabled=false;$('porte').hidden=false;$('panneau').hidden=true;$('m').textContent=texte}
-function afficher(e){adresse=e.adresse;$('te').textContent=e.temp;alerte(e.bloc);$('ad').textContent=adresse;$('v').textContent=!e.actif?'Arrete':e.pause?'En pause':e.vitesse;
-const c2=e.conseil,li=e.limite;limite=li;accepte=e.accepte;
-$('z').style.width=100+'%';$('z').style.background='linear-gradient(90deg,#35ff7a '+((c2-10)/90*100)+'%,#f7931a 0 '+((li-10)/90*100)+'%,#ff5b5b 0)';
-$('k').textContent='Conseil : '+c2+' %. Limite : '+li+' %.'+(e.puissance>c2?' Attention : surveillez la chaleur et le bruit.':'');
-$('o').textContent=e.genre+' - '+e.processeur+' - '+e.coeurs_pc+' coeurs';
-if(!glisse){$('b').value=e.puissance;$('p').textContent=e.puissance+' %'}
-$('r').textContent=e.reste?'Arret dans '+Math.ceil(e.reste/60)+' min':'';
-$('t').textContent='Duree '+Math.floor(e.duree/60)+' min '+e.duree%60+' s - parts acceptees '+e.acceptees+', refusees '+e.refusees;
-base=e.estime;taux=e.par_minute/60;recu=Date.now();
-$('q').textContent='Environ '+e.par_minute.toFixed(20)+' BTC par minute';
-points=points.concat(e.actif&&!e.pause?parseFloat(e.vitesse):0).slice(-60);const haut=Math.max(...points,0.01);
-$('l').setAttribute('points',points.map((y,i)=>i*100/59+','+(29-28*y/haut)).join(' '));$('j').textContent=e.journal.join('\\n')}
+<div id=porte><p>Scannez le QR code, ou tapez le code à 16 caractères.</p>
+<input id=c maxlength=16 autocomplete=off autocapitalize=off autocorrect=off spellcheck=false aria-label="Code à 16 caractères"><p id=m role=status></p></div>
+<div id=panneau hidden>
+<div id=bt role=alert hidden style="border:2px solid #f7931a;border-radius:10px;padding:12px"><h2>BTC trouvé !</h2><p id=bs></p>
+<a id=bl target=_blank rel=noopener>Vérifier le BTC</a><a id=ba target=_blank rel=noopener>Vérifier le paiement</a><button onclick=vu()>Masquer</button></div>
+<p id=v class=g>--</p>
+<button onclick="ordre('/demarrer')">Démarrer</button><button onclick="ordre('/pause')">Pause</button><button onclick="ordre('/arreter')">Arrêter</button>
+<p>Puissance : <span id=p>--</span></p><input type=range id=b min=10 max=100 step=10 aria-label=Puissance oninput="glisse=true;$('p').textContent=this.value+' %'" onchange="choisir(+this.value)">
+<h3>BTC miné</h3><p class=g id=reel>0 BTC</p><p><small>Estimation statistique (pas de l'argent) :</small><br><span id=n>--</span></p>
+<h3>Temps pour 1 BTC</h3><p class=g id=t>--</p><p><small>Moyenne théorique. En réalité un BTC trouvé rapporte 3,125 d'un coup, ou rien.</small></p>
+<p><small id=te></small><br><small id=r></small></p></div>
+<script>
+const $=i=>document.getElementById(i),c=$('c');let code='',bloc=null,limite=100,accepte=false,occupe=false,glisse=false;
+function lire(k){try{return localStorage.getItem(k)||''}catch(x){return ''}}
+function garder(k,v){try{localStorage.setItem(k,v)}catch(x){}}
+function sortir(texte){code='';garder('code','');c.value='';$('porte').hidden=false;$('panneau').hidden=true;$('m').textContent=texte}
+function alerte(b){bloc=b;$('reel').textContent=b&&b.statut==='accepte'?'3,125 BTC (à confirmer)':'0 BTC';
+$('bt').hidden=!b||lire('vu')===b.hash+b.statut;if(!b)return;
+$('bs').textContent={accepte:'Le pool a accepté.',refuse:'Le pool a refusé : aucun paiement.',envoye:'Envoyé au pool, réponse en attente.'}[b.statut]||'';
+$('bl').href='https://mempool.space/block/'+encodeURIComponent(b.hash);$('ba').href='https://mempool.space/address/'+encodeURIComponent(b.adresse)}
+function vu(){garder('vu',bloc.hash+bloc.statut);$('bt').hidden=true}
+function afficher(e){limite=e.limite;accepte=e.accepte;alerte(e.bloc);$('v').textContent=!e.actif?'Arrêté':e.pause?'En pause':e.vitesse;
+if(!glisse){$('b').value=e.puissance;$('p').textContent=e.puissance+' %'}$('n').textContent=e.estime.toFixed(20)+' BTC';$('t').textContent=e.temps;
+$('te').textContent=e.temp;$('r').textContent=e.reste?'Arrêt automatique dans '+Math.ceil(e.reste/60)+' min':''}
 async function envoyer(url,methode,essai){const r=await fetch(url,{method:methode,headers:{'X-Code':essai}});
-if(!r.ok){const e=await r.json().catch(()=>({}));sortir(e.bloque?'Bloque apres 10 codes faux. Relancez l application.':'Code refuse.');return null}return r.json()}
-async function valider(essai){c.disabled=true;$('m').textContent='Verification...';
-try{const e=await envoyer('/valider','POST',essai);if(!e)return;code=essai;garder(essai);$('porte').hidden=true;$('panneau').hidden=false;afficher(e)}
-catch(x){c.disabled=false;c.value='';$('m').textContent='PC injoignable. Ouvrez CypherMine sur le PC.'}}
-c.oninput=()=>{c.value=c.value.replace(/\\D/g,'').slice(0,12);if(c.value.length==12)valider(c.value)};
-async function ordre(url){if(!code)return;try{const e=await envoyer(url,'POST',code);if(e)afficher(e)}catch(x){$('v').textContent='PC injoignable'}}
-let enCours=false;
-setInterval(async()=>{if(!code||enCours)return;enCours=true;try{const e=await envoyer('/etat','GET',code);if(e)afficher(e)}catch(x){$('v').textContent='PC injoignable'}enCours=false},1000);
-async function solde(){if(!adresse){$('s').textContent='Demarrez une premiere fois.';return}
-try{const x=await(await fetch('https://mempool.space/api/address/'+encodeURIComponent(adresse))).json(),t=x.chain_stats;
-$('s').textContent=((t.funded_txo_sum-t.spent_txo_sum)/1e8).toFixed(8)+' BTC (confirme)'}catch(x){$('s').textContent='Solde indisponible'}}
+if(!r.ok){const e=await r.json().catch(()=>({}));sortir(e.bloque?'Bloqué après 10 codes faux. Relancez l’application.':'Code refusé.');return null}return r.json()}
+async function valider(essai){$('m').textContent='Vérification...';
+try{const e=await envoyer('/valider','POST',essai);if(!e)return;code=essai;garder('code',essai);$('porte').hidden=true;$('panneau').hidden=false;afficher(e)}
+catch(x){$('m').textContent='Code non valide ou mineur injoignable.'}}
+async function ordre(url){if(!code)return;try{const e=await envoyer(url,'POST',code);if(e)afficher(e)}catch(x){$('v').textContent='Mineur injoignable'}}
+async function choisir(v){if(v>limite&&!accepte){if(!confirm('Au-delà de '+limite+' %, l’appareil peut surchauffer et s’user. Continuer ?')){$('b').value=limite;v=limite}else await ordre('/accepter')}
+await new Promise(r=>setTimeout(r,300));await ordre('/p'+v);setTimeout(()=>{glisse=false},500)}
+c.oninput=()=>{if(c.value.length===16)valider(c.value)};
+setInterval(async()=>{if(!code||occupe)return;occupe=true;try{const e=await envoyer('/etat','GET',code);if(e)afficher(e)}catch(x){$('v').textContent='Mineur injoignable'}occupe=false},1000);
+const depart=location.hash.slice(1)||lire('code');if(location.hash)history.replaceState(null,'','/');if(depart.length===16)valider(depart);
 </script>"""
-
-
-# --- La chambre du mineur ---
-PAGE += r"""
-<style>
-#salle{position:fixed;inset:0;z-index:20;background:#080a14;display:flex;flex-direction:column;align-items:center}
-#salle[hidden]{display:none}
-#salle>svg{width:100%;max-width:520px;height:auto;flex:1;min-height:0;filter:none;stroke:none;fill:#fff;font:700 13px system-ui;text-anchor:middle}
-#salle>svg path{stroke-dasharray:none;animation:none}
-#salle .o{cursor:pointer;outline:none}#salle .o:hover,#salle .o:focus-visible{filter:brightness(1.25)}
-#menu{width:100%;max-width:460px;max-height:38%;overflow:auto;box-sizing:border-box;padding:12px 14px calc(12px + env(safe-area-inset-bottom));background:#111528;border-top:1px solid #ffffff1f;border-radius:20px 20px 0 0;display:grid;grid-template-columns:1fr 1fr;gap:8px;align-content:start;overflow-wrap:anywhere}
-#menu h3,#menu p{grid-column:1/-1;margin:2px 0}#menu p{color:#aab3c5;font-size:14px}
-#menu button{margin:0;padding:11px;font-size:15px;background:#1d2340;color:#fff;border:1px solid #ffffff24}
-#menu button:first-of-type{background:#35ff7a;color:#02160a}
-</style>
-<button id=entrer hidden>Entrer dans la chambre</button>
-<div id=salle hidden>
-<svg viewBox="0 0 400 540" aria-label="Chambre du mineur"><defs><linearGradient id=mur x1=0 y1=0 x2=0 y2=1><stop offset=0 stop-color="#1b2140"/><stop offset=1 stop-color="#0f1328"/></linearGradient><linearGradient id=sol x1=0 y1=0 x2=0 y2=1><stop offset=0 stop-color="#4a3226"/><stop offset=1 stop-color="#1e140f"/></linearGradient><linearGradient id=bois x1=0 y1=0 x2=0 y2=1><stop offset=0 stop-color="#b9814f"/><stop offset=1 stop-color="#6e4527"/></linearGradient><linearGradient id=arm x1=0 y1=0 x2=1 y2=0><stop offset=0 stop-color="#7b4d2d"/><stop offset=1 stop-color="#4a2c19"/></linearGradient><linearGradient id=alu x1=0 y1=0 x2=0 y2=1><stop offset=0 stop-color="#c5ccda"/><stop offset=1 stop-color="#5d6578"/></linearGradient><linearGradient id=ecr x1=0 y1=0 x2=0 y2=1><stop offset=0 stop-color="#0a2a1b"/><stop offset=1 stop-color="#030d09"/></linearGradient><linearGradient id=drap x1=0 y1=0 x2=0 y2=1><stop offset=0 stop-color="#6573d6"/><stop offset=1 stop-color="#323d8c"/></linearGradient><linearGradient id=ciel x1=0 y1=0 x2=0 y2=1><stop offset=0 stop-color="#0a1a45"/><stop offset=1 stop-color="#3b2a66"/></linearGradient><radialGradient id=halo><stop offset=0 stop-color="#35ff7a" stop-opacity=".28"/><stop offset=1 stop-color="#35ff7a" stop-opacity="0"/></radialGradient><radialGradient id=chaud><stop offset=0 stop-color="#ffd79a" stop-opacity=".45"/><stop offset=1 stop-color="#ffd79a" stop-opacity="0"/></radialGradient></defs><rect x=0 y=0 width=400 height=400 rx=0 fill="url(#mur)" /><rect x=0 y=400 width=400 height=140 rx=0 fill="url(#sol)" /><rect x=0 y=394 width=400 height=9 rx=0 fill="#090b16" /><path d="M20 403L-88 540" stroke="#000" stroke-opacity=".28" fill="none"/><path d="M65 403L-16 540" stroke="#000" stroke-opacity=".28" fill="none"/><path d="M110 403L56 540" stroke="#000" stroke-opacity=".28" fill="none"/><path d="M155 403L128 540" stroke="#000" stroke-opacity=".28" fill="none"/><path d="M200 403L200 540" stroke="#000" stroke-opacity=".28" fill="none"/><path d="M245 403L272 540" stroke="#000" stroke-opacity=".28" fill="none"/><path d="M290 403L344 540" stroke="#000" stroke-opacity=".28" fill="none"/><path d="M335 403L416 540" stroke="#000" stroke-opacity=".28" fill="none"/><path d="M380 403L488 540" stroke="#000" stroke-opacity=".28" fill="none"/><ellipse cx=200 cy=110 rx=190 ry=130 fill="url(#halo)"/><g transform="translate(14 30) scale(0.8 0.8) translate(-14 -30)"><rect x=14 y=30 width=62 height=104 rx=6 fill="#2a3152" /><rect x=19 y=35 width=52 height=94 rx=3 fill="url(#ciel)" /><path d="M45 35v94M19 82h52" stroke="#2a3152" stroke-width=4 /><ellipse cx=27 cy=46 rx=1.3 ry=1.3 fill="#fff"/><ellipse cx=62 cy=52 rx=1.3 ry=1.3 fill="#fff"/><ellipse cx=35 cy=68 rx=1.3 ry=1.3 fill="#fff"/><ellipse cx=55 cy=100 rx=1.3 ry=1.3 fill="#fff"/><ellipse cx=28 cy=112 rx=1.3 ry=1.3 fill="#fff"/><ellipse cx=64 cy=118 rx=1.3 ry=1.3 fill="#fff"/><ellipse cx=60 cy=66 rx=7 ry=7 fill="#f5edc9"/></g><g transform="translate(206 62) scale(0.84 0.84) translate(-206 -10)"><g class=o data-o=grand tabindex=0 role=button aria-label="Grand écran"><rect x=92 y=16 width=236 height=146 rx=12 fill="#000" fill-opacity=".45"/><rect x=88 y=10 width=236 height=146 rx=12 fill="url(#alu)" /><rect x=92 y=14 width=228 height=138 rx=9 fill="url(#ecr)" /><text x=206 y=33 fill="#8fb5a0" style="font-size:10px;letter-spacing:2px">BITCOIN MINÉS</text><text id=g-btc x=206 y=68 fill="#ffa62b" style="font-size:32px;font-weight:800">0 BTC</text><text id=g-est x=206 y=86 fill="#c8d6ce" style="font-size:10px">Estimation : --</text><path d="M110 97h192" stroke="#35ff7a" stroke-opacity=".3"/><text x=206 y=113 fill="#8fb5a0" style="font-size:10px;letter-spacing:2px">VITESSE DU MINAGE</text><text id=g-vit x=206 y=142 fill="#35ff7a" style="font-size:27px;font-weight:800">--</text><rect x=164.0 y=157 width=84 height=21 rx=10.5 fill="#070a12" fill-opacity=".82" stroke="#ffffff" stroke-opacity=".18"/><text x=206 y=172 style="font-size:11px">Grand écran</text></g></g><g transform="translate(396 400) scale(1.34 1.2) translate(-396 -400)"><g class=o data-o=porte tabindex=0 role=button aria-label="Quitter le mineur"><rect x=328 y=172 width=66 height=228 rx=4 fill="#2b1a10" /><rect x=333 y=177 width=56 height=223 rx=2 fill="url(#arm)" /><rect x=340 y=188 width=42 height=82 rx=3 fill="none" stroke="#000" stroke-opacity=".35" stroke-width="3"/><rect x=340 y=292 width=42 height=92 rx=3 fill="none" stroke="#000" stroke-opacity=".35" stroke-width="3"/><ellipse cx=342 cy=282 rx=4.5 ry=4.5 fill="#ffd166"/><rect x=336 y=126 width=56 height=36 rx=8 fill="#a3242f" /><text x=364 y=141 style="font-size:10px">Quitter le</text><text x=364 y=154 style="font-size:10px">mineur</text></g></g><g transform="translate(2 400) scale(1.26 1.2) translate(-2 -400)"><g class=o data-o=armoire tabindex=0 role=button aria-label="Armoire : puissance"><ellipse cx=41 cy=401 rx=42 ry=7 fill="#000" opacity=".45"/><rect x=6 y=176 width=70 height=222 rx=5 fill="url(#arm)" /><rect x=2 y=170 width=78 height=10 rx=3 fill="#8d5c38" /><rect x=11 y=186 width=29 height=166 rx=2 fill="none" stroke="#000" stroke-opacity=".3" stroke-width="2"/><rect x=43 y=186 width=29 height=166 rx=2 fill="none" stroke="#000" stroke-opacity=".3" stroke-width="2"/><rect x=34 y=258 width=3 height=34 rx=1 fill="url(#alu)" /><rect x=46 y=258 width=3 height=34 rx=1 fill="url(#alu)" /><rect x=11 y=358 width=61 height=32 rx=2 fill="none" stroke="#000" stroke-opacity=".3" stroke-width="2"/><rect x=31 y=372 width=20 height=4 rx=2 fill="url(#alu)" /><rect x=11.0 y=204 width=60 height=21 rx=10.5 fill="#070a12" fill-opacity=".82" stroke="#ffffff" stroke-opacity=".18"/><text x=41 y=219 style="font-size:11px">Armoire</text><rect x=8.0 y=225 width=66 height=21 rx=10.5 fill="#070a12" fill-opacity=".82" stroke="#ffffff" stroke-opacity=".18"/><text x=41 y=240 style="font-size:11px">Puissance</text></g></g><g transform="translate(200 400) scale(0.76 0.76) translate(-200 -400)"><ellipse cx=200 cy=404 rx=125 ry=9 fill="#000" opacity=".4"/><rect x=98 y=322 width=9 height=80 rx=2 fill="#3d4356" /><rect x=294 y=322 width=9 height=80 rx=2 fill="#3d4356" /><rect x=86 y=308 width=230 height=15 rx=4 fill="url(#bois)" /><rect x=234 y=323 width=60 height=44 rx=3 fill="#7a4f2e" /><rect x=254 y=343 width=20 height=4 rx=2 fill="url(#alu)" /><g class=o data-o=pc tabindex=0 role=button aria-label="Écran du PC"><rect x=132 y=200 width=126 height=82 rx=7 fill="url(#alu)" /><rect x=136 y=204 width=118 height=72 rx=4 fill="url(#ecr)" /><text id=p-etat x=195 y=232 fill="#35ff7a" style="font-size:14px">CypherMine</text><rect x=156 y=256 width=7 height=6 rx=1 fill="#35ff7a" opacity=".7"/><rect x=167 y=251 width=7 height=11 rx=1 fill="#35ff7a" opacity=".7"/><rect x=178 y=254 width=7 height=8 rx=1 fill="#35ff7a" opacity=".7"/><rect x=189 y=247 width=7 height=15 rx=1 fill="#35ff7a" opacity=".7"/><rect x=200 y=250 width=7 height=12 rx=1 fill="#35ff7a" opacity=".7"/><rect x=211 y=244 width=7 height=18 rx=1 fill="#35ff7a" opacity=".7"/><rect x=222 y=248 width=7 height=14 rx=1 fill="#35ff7a" opacity=".7"/><rect x=188 y=282 width=14 height=20 rx=1 fill="url(#alu)" /><rect x=172 y=301 width=46 height=7 rx=3 fill="url(#alu)" /><rect x=151.0 y=179 width=88 height=21 rx=10.5 fill="#070a12" fill-opacity=".82" stroke="#ffffff" stroke-opacity=".18"/><text x=195 y=194 style="font-size:13px">Écran du PC</text></g><ellipse cx=108 cy=262 rx=38 ry=44 fill="url(#chaud)"/><path d="M106 306V262l12-18" stroke="#c5ccda" stroke-width=3 fill="none"/><path d="M108 236l24 8-10 16z" fill="#ffd79a"/><rect x=94 y=304 width=24 height=5 rx=2 fill="#c5ccda" /><rect x=150 y=310 width=76 height=9 rx=3 fill="#151926" stroke="#35ff7a" stroke-opacity=".8"/><ellipse cx=240 cy=314 rx=8 ry=5 fill="#151926" stroke="#8b93a7"/><g class=o data-o=pc tabindex=0 role=button aria-label="PC"><rect x=270 y=234 width=40 height=74 rx=5 fill="#10131f" stroke="#8b93a7"/><ellipse cx=290 cy=258 rx=12 ry=12 fill="#05070d" stroke="#35ff7a" stroke-width="3"/><ellipse cx=290 cy=287 rx=12 ry=12 fill="#05070d" stroke="#35ff7a" stroke-width="3"/><rect x=273.0 y=211 width=34 height=21 rx=10.5 fill="#070a12" fill-opacity=".82" stroke="#ffffff" stroke-opacity=".18"/><text x=290 y=226 style="font-size:13px">PC</text></g><rect x=134.0 y=327 width=108 height=21 rx=10.5 fill="#070a12" fill-opacity=".82" stroke="#ffffff" stroke-opacity=".18"/><text x=188 y=342 style="font-size:13px">Clavier et souris</text><rect x=134.0 y=355 width=62 height=21 rx=10.5 fill="#070a12" fill-opacity=".82" stroke="#ffffff" stroke-opacity=".18"/><text x=165 y=370 style="font-size:13px">Bureau</text></g><ellipse cx=290 cy=480 rx=86 ry=30 fill="#2c3566" opacity=".75"/><ellipse cx=290 cy=480 rx=66 ry=22 fill="none" stroke="#8d97d8" stroke-opacity=".5"/><g class=o data-o=lit tabindex=0 role=button aria-label="Lit : minuterie"><ellipse cx=118 cy=522 rx=118 ry=11 fill="#000" opacity=".45"/><rect x=8 y=424 width=20 height=98 rx=7 fill="url(#bois)" /><rect x=24 y=466 width=190 height=46 rx=9 fill="#eef1f8" /><rect x=34 y=448 width=56 height=28 rx=12 fill="#fff" /><path d="M84 462h120q16 0 16 16v36H84z" fill="url(#drap)"/><rect x=84 y=462 width=16 height=52 rx=2 fill="#aab3f0" /><rect x=22 y=510 width=200 height=11 rx=3 fill="url(#bois)" /><rect x=212 y=448 width=14 height=76 rx=5 fill="url(#bois)" /><rect x=104.0 y=477 width=96 height=21 rx=10.5 fill="#070a12" fill-opacity=".82" stroke="#ffffff" stroke-opacity=".18"/><text x=152 y=492 style="font-size:11px">Lit · Minuterie</text></g></svg>
-<div id=menu></div></div>
-<script>
-(()=>{
-const S=$('salle'),menu=$('menu');let e=null,ouvert='pc',avant=false,cle='';
-const SITE_OFFICIEL='https://2kr-off.github.io/CypherMine/';
-function el(t,texte,f){const x=document.createElement(t);x.textContent=texte;if(f)x.onclick=f;menu.append(x)}
-function sortie(){S.hidden=true;$('entrer').hidden=false}
-function dessiner(){if(!e)return;menu.textContent='';
-if(ouvert==='pc'){el('h3','PC du mineur');el('button','Démarrer',()=>ordre('/demarrer'));el('button','Pause',()=>ordre('/pause'));el('button','Arrêter le minage',()=>ordre('/arreter'));el('button','Commandes classiques',sortie);el('button','Site officiel',()=>open(SITE_OFFICIEL,'_blank','noopener'))}
-if(ouvert==='grand'){el('h3','Grand écran');el('p','Vitesse : '+e.vitesse);el('p','Parts acceptées : '+e.acceptees+', refusées : '+e.refusees);el('p','L’estimation n’est pas de l’argent : rien n’est versé sans un bloc entier.')}
-if(ouvert==='armoire'){el('h3','Armoire : puissance '+e.puissance+' %');el('button','Moins vite',()=>ordre('/p'+Math.max(10,e.puissance-10)));el('button','Plus vite',()=>ordre('/p'+Math.min(e.accepte?100:e.limite,e.puissance+10)));el('p','Limite : '+e.limite+' %. '+e.temp)}
-if(ouvert==='lit'){el('h3','Lit : minuterie');for(const [m,n] of [[15,'15 min'],[30,'30 min'],[45,'45 min'],[0,'Jamais']])el('button',n,()=>ordre('/min'+m));el('p',e.reste?'Arrêt dans '+Math.ceil(e.reste/60)+' min':'Pas d’arrêt automatique')}
-if(ouvert==='porte'){el('h3','Quitter le mineur ?');el('button','Arrêter le minage et quitter',async()=>{await ordre('/arreter');sortie()});el('button','Quitter la chambre (le minage continue)',sortie)}}
-for(const o of S.querySelectorAll('.o')){o.onclick=()=>{ouvert=o.dataset.o;dessiner()};o.onkeydown=k=>{if(k.key==='Enter')o.onclick()}}
-$('entrer').onclick=()=>{S.hidden=false;$('entrer').hidden=true;dessiner()};
-function maj(x){e=x;if(x.actif&&!avant)S.hidden=false;avant=x.actif;$('entrer').hidden=!S.hidden;
-const tourne=x.actif&&!x.pause;
-$('g-btc').textContent=x.bloc&&x.bloc.statut==='accepte'?'1 bloc trouvé':'0 BTC';
-$('g-est').textContent='Estimation : '+x.estime.toFixed(12)+' BTC';
-$('g-vit').textContent=tourne?x.vitesse:'À l’arrêt';
-$('p-etat').textContent=tourne?'Minage…':x.pause?'En pause':'CypherMine';
-const k=JSON.stringify([x.puissance,x.temp,x.vitesse,x.acceptees,x.refusees,x.accepte,Math.ceil(x.reste/60)]);if(k!==cle){cle=k;dessiner()}}
-const base=afficher;afficher=x=>{base(x);maj(x)};
-const fin=sortir;sortir=t=>{fin(t);S.hidden=true;$('entrer').hidden=true;avant=false};
-})();
-</script>
-"""
-
-# --- Cadenas sur le mineur floute, ouverture animee, mouvements fluides ---
-PAGE += r"""
-<style>
-#salle{transition:filter 1s ease,transform 1s ease;animation:entree .5s ease both}
-body.verrou #salle{filter:blur(9px) brightness(.55);transform:scale(1.04);pointer-events:none;user-select:none}
-body.verrou #porte{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:40;width:min(90vw,360px);max-height:94vh;overflow:auto;box-sizing:border-box;padding:18px;border-radius:22px;background:#0b0f18d9;border:1px solid #ffffff26;box-shadow:0 20px 60px #000a}
-#ouverture{position:fixed;inset:0;z-index:50;display:grid;place-items:center;pointer-events:none;animation:partir .45s ease 1.15s forwards}
-#ouverture>svg{width:150px;height:170px;fill:none;stroke:#35ff7a;stroke-width:9;stroke-linecap:round;overflow:visible;filter:drop-shadow(0 0 18px #35ff7a);animation:bond 1.2s cubic-bezier(.2,.9,.3,1) both}
-#ouverture>svg path{stroke-dasharray:none;animation:none}
-#ouverture .anse{transform-origin:90px 75px;animation:ouvrir .7s cubic-bezier(.3,1.5,.5,1) .3s forwards}
-body #c{font-size:24px;letter-spacing:.12em}
-@keyframes ouvrir{40%{transform:translateY(-22px)}100%{transform:translateY(-22px) rotate(38deg)}}
-@keyframes bond{0%{transform:scale(.6);opacity:0}30%{transform:scale(1.08);opacity:1}100%{transform:scale(1)}}
-@keyframes partir{to{opacity:0;transform:scale(1.35)}}
-@keyframes entree{from{opacity:0}}
-button,a{transition:transform .2s ease,filter .2s ease,background-color .3s ease}
-button:active,a:active{transform:scale(.96)}
-#salle .o{transition:filter .3s ease}
-@media (prefers-reduced-motion:reduce){#salle,#ouverture,#ouverture *{animation:none!important;transition:none!important}#ouverture{display:none}}
-</style>
-<script>
-(()=>{
-const S=$('salle'),P=$('porte');
-function verrouiller(){document.body.classList.add('verrou');S.hidden=false;S.inert=true;$('entrer').hidden=true}
-new MutationObserver(()=>{
-if(!P.hidden||!document.body.classList.contains('verrou'))return;
-document.body.classList.remove('verrou');S.inert=false;S.hidden=false;$('entrer').hidden=true;
-const o=document.createElement('div');o.id='ouverture';
-o.innerHTML='<svg viewBox="0 0 120 140"><path class="anse" d="M30 70V45a30 30 0 0 1 60 0v25"/><rect x="18" y="68" width="84" height="66" rx="14" fill="#06150d"/><path d="M60 92v18"/></svg>';
-document.body.append(o);setTimeout(()=>o.remove(),1700);
-if(navigator.vibrate)navigator.vibrate(60)}).observe(P,{attributes:true,attributeFilter:['hidden']});
-const fermer=sortir;sortir=t=>{fermer(t);verrouiller()};
-S.addEventListener('click',k=>{if(k.target.closest('.o'))$('menu').animate([{opacity:0,transform:'translateY(14px)'},{opacity:1,transform:'none'}],{duration:280,easing:'ease-out'})});
-verrouiller();
-})();
-</script>
-"""
 
 ORDRES = ("valider", "demarrer", "pause", "arreter", "redemarrer", "accepter", *(f"p{v}" for v in range(10, 101, 10)),
           "min0", "min15", "min30", "min45")
@@ -860,7 +771,9 @@ def application():
     champ.insert(0, lire_adresse())
     vitesse = tk.Label(f, text="0.00 MH/s", bg="black", fg=VERT, font=("Courier", 30, "bold"))
     vitesse.pack(pady=12)
-    sortie = tk.Text(f, width=60, height=12, **style)
+    gains = tk.Label(f, text="BTC mine (estimation) : 0\nTemps pour 1 BTC : --", **style)
+    gains.pack(pady=(0, 8))
+    sortie = tk.Text(f, width=44, height=8, **{**style, "font": ("Courier", 18, "bold")})
 
     def copier():
         f.clipboard_clear()
@@ -868,7 +781,7 @@ def application():
         etiquette.config(text="Code copie ! Collez-le dans le controleur")
         f.after(2000, lambda: etiquette.config(text=texte_code))
 
-    texte_code = "\U0001F512 Code : " + " ".join(CODE_ACCES[i:i + 4] for i in range(0, 12, 4)) + " (cliquer pour copier)"
+    texte_code = "\U0001F512 Code : " + CODE_ACCES + " (cliquer pour copier)"
     etiquette = tk.Label(f, text=texte_code, cursor="hand2", **style)
     etiquette.pack(pady=(0, 8))
     etiquette.bind("<Button-1>", lambda _: copier())
@@ -908,8 +821,7 @@ def application():
         c.delete("all")
         x, y = c.winfo_width() / 2, c.winfo_height() / 2
         c.create_text(x, y - 270, text="Tapez ce code sur le controleur", fill="white", font=("Courier", 16, "bold"))
-        groupes = " ".join(CODE_ACCES[i:i + 4] for i in range(0, 12, 4))
-        numero = c.create_text(x, y - 218, text=groupes, fill=VERT, font=("Courier", 30, "bold"))
+        numero = c.create_text(x, y - 218, text=CODE_ACCES, fill=VERT, font=("Courier", 26, "bold"))
         info = c.create_text(x, y - 184, text="Cliquez sur le code pour le copier", fill="white", font=("Courier", 12))
 
         def copier_ici(_):
@@ -926,7 +838,7 @@ def application():
         c.tag_bind(lien, "<Enter>", lambda _: c.config(cursor="hand2"))
         c.tag_bind(lien, "<Leave>", lambda _: c.config(cursor=""))
         module = 7
-        matrice = qr_matrice(ecran["url"])
+        matrice = qr_matrice(ecran["url"] + "#" + CODE_ACCES)
         cote = (len(matrice) + 8) * module  # marge blanche de 4 modules
         gauche, haut = x - cote / 2, y - 95
         c.create_rectangle(gauche, haut, gauche + cote, haut + cote, fill="white", outline="white")
@@ -1033,6 +945,7 @@ def application():
             mh_s = float(etat["vitesse"].split()[0])
             etat["estime"] += btc_theorique(mh_s, ecoule)
             etat["par_minute"] = btc_theorique(mh_s, 60)
+            etat["temps"] = temps_pour_1_btc(etat["par_minute"])
         else:
             etat["par_minute"] = 0.0
         suivi["instant"] = maintenant
@@ -1055,6 +968,7 @@ def application():
                 sortie.see("end")
                 etat["journal"] = (etat["journal"] + [m])[-6:]
         etat["actif"] = en_minage()
+        gains.config(text=f"BTC mine (estimation) : {etat['estime']:.20f}\nTemps pour 1 BTC : {etat['temps']}")
         etat.update(pause=pause.is_set() or surchauffe.is_set(), puissance=reglage["puissance"], duree=int(suivi["duree"]),
                     reste=max(0, int(suivi["fin"] - time.time())) if suivi["fin"] else 0, **parts)
         bouton.config(text="ARRETER" if etat["actif"] else "DEMARRER")
